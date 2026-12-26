@@ -1,0 +1,17 @@
+// App profile: types and capabilities are required and checked.
+// Try removing @cap(io) from main, then run:
+//   ./ondrac check examples/fib.ondra
+
+@profile(app)
+fn fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+@profile(app)
+@cap(io)
+fn main() -> none {
+  print("fib(20) = " + fib(20))
+}

@@ -1,0 +1,8 @@
+/ondrac
+/hello
+/fib
+/sum_to
+*.ll
+__pycache__/
+*.pyc
+.DS_Store

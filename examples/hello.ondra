@@ -1,0 +1,7 @@
+// Script profile (the default): locals are inferred, no ceremony.
+// This compiles to a native executable - no Python, no interpreter.
+fn main() {
+  let name = "Ondra"
+  print("Hello from " + name)
+  print("One language, three profiles: script, app, system")
+}

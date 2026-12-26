@@ -1,0 +1,26 @@
+// App profile: types and capabilities are required.
+// Try removing @cap(io) from main, or a type from top_users,
+// then run:  python3 ondra.py check examples/top_users.ondra
+
+@profile(app)
+fn top_users(users: list[User], limit: int = 10) -> list[User] {
+  return users
+    |> filter(u => u.active)
+    |> sort_by(u => u.score, desc)
+    |> take(limit)
+}
+
+@profile(app)
+@cap(io)
+fn main() -> none {
+  let users: list[User] = [
+    {name: "Asha", active: true, score: 42},
+    {name: "Ravi", active: false, score: 99},
+    {name: "Meera", active: true, score: 87},
+    {name: "Kiran", active: true, score: 65}
+  ]
+  let top = top_users(users, 2)
+  for user in top {
+    print(user.name + " - " + str(user.score))
+  }
+}

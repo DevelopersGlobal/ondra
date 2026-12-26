@@ -1,0 +1,24 @@
+// System profile with @no_alloc: string concatenation (which
+// allocates) is rejected inside sum_to. Try adding
+//   let label = "sum: " + total
+// in there and run:  ./ondrac check examples/sum_to.ondra
+//
+// This one is compiled with clang -O2, so the loop is native code.
+
+@profile(system)
+@no_alloc
+fn sum_to(n: int) -> int {
+  let total = 0
+  let i = 1
+  while i <= n {
+    total += i
+    i += 1
+  }
+  return total
+}
+
+@profile(app)
+@cap(io)
+fn main() -> none {
+  print("sum_to(1000000) = " + sum_to(1000000))
+}
