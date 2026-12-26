@@ -69,4 +69,69 @@ expect_check_error "unknown name" '
 fn main() { print(missing) }
 ' "unknown name"
 
+expect_run() {
+  # $1 = name, $2 = source, $3 = expected output (stdout, then stderr)
+  printf '%s\n' "$2" > "$TMP/run.ondra"
+  ./ondrac build "$TMP/run.ondra" -o "$TMP/run" >/dev/null || fail "$1: did not build"
+  actual="$( (cd "$TMP" && ./run) 2>&1 | sed 's/^.*run\.ondra:/run.ondra:/')"
+  [ "$actual" = "$3" ] || fail "$1: expected [$3], got [$actual]"
+  echo "ok: $1"
+}
+
+expect_check_error "capability through a script helper" '
+fn deepest() -> none { print("hi") }
+fn middle() -> none { deepest() }
+@profile(app)
+fn main() -> none { middle() }
+' "needs @cap(io)"
+
+expect_check_error "no_alloc through helpers, with recursion" '
+fn a(n: int) -> str { if n > 0 { return b(n - 1) } return "n=" + n }
+fn b(n: int) -> str { return a(n) }
+@profile(system)
+@no_alloc
+fn f(n: int) -> str { return b(n) }
+fn main() { print(f(1)) }
+' "which allocates"
+
+expect_check_error "int literal too large" \
+  'fn main() { print(9223372036854775808) }' "does not fit"
+expect_check_error "missing return on one path" '
+fn f(n: int) -> int { if n > 0 { return 1 } }
+fn main() { print(f(1)) }
+' "every path"
+expect_check_error "variable holding none" 'fn main() { let x = print(1) }' "would hold none"
+
+expect_run "division by zero stops" '
+fn d(a: int, b: int) -> int { return a / b }
+fn main() {
+  print(d(7, 2))
+  print(d(1, 0))
+}' "3
+run.ondra:2: error: division by zero"
+expect_run "overflow stops" '
+fn main() {
+  let x = 9223372036854775807
+  print(x)
+  x += 1
+}' "9223372036854775807
+run.ondra:5: error: integer overflow"
+expect_run "smallest int divided by -1" '
+fn main() {
+  let x = -9223372036854775807 - 1
+  let m = -1
+  print(x % m)
+  print(x / m)
+}' "0
+run.ondra:6: error: integer overflow"
+expect_run "and/or stop early" '
+fn yes(s: str) -> bool { print(s) return true }
+fn main() {
+  if false && yes("bad") { print("bad") }
+  if true || yes("bad") { print("ok") }
+  if yes("a") && (false || yes("b")) { print("both") }
+}' "ok
+a
+b
+both"
 echo "all tests passed"

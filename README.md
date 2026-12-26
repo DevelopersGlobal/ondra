@@ -107,7 +107,6 @@ AI-generated code.
   editor support, async/tasks, FFI, UI library, or verification
   (property tests / model checking) yet.
 - String concatenation leaks memory for now; `@no_alloc` code avoids it.
-- `&&`/`||` evaluate both sides (no short-circuit yet).
 - One file per program; no modules yet.
 
 Ondra v0.2 is a tiny

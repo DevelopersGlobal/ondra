@@ -20,6 +20,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -172,7 +173,11 @@ static void lex(const char *src) {
             int k = 0;
             for (int m = 0; text[m]; m++) if (text[m] != '_') clean[k++] = text[m];
             clean[k] = '\0';
-            push_token(TK_INT, text, strtoll(clean, NULL, 10), line, start_col);
+            errno = 0;
+            long long value = strtoll(clean, NULL, 10);
+            if (errno == ERANGE)
+                die_at(line, start_col, "%s does not fit in a 64-bit int", text);
+            push_token(TK_INT, text, value, line, start_col);
             free(clean);
             col += j - i; i = j;
             continue;
@@ -653,6 +658,10 @@ typedef struct {
     int nlocals, caplocals;
     int *visible;
     int nvisible, capvisible;
+    Node **calls;        /* calls to user functions, for the effect pass */
+    int ncalls, capcalls;
+    bool does_io;        /* directly or through any call */
+    bool allocates;      /* directly or through any call */
 } FnInfo;
 
 static FnInfo *fninfos = NULL;
@@ -710,12 +719,15 @@ static Type check_call(Node *nd) {
         if (fn->profile != PR_SCRIPT && !fn->cap_io)
             die_at(nd->line, nd->col,
                    "%s() uses print() but does not declare @cap(io)", fn->name);
+        curinfo->does_io = true;
         nd->type = TY_NONE;
         return TY_NONE;
     }
     FnInfo *callee = find_fn(nd->name);
     if (!callee)
         die_at(nd->line, nd->col, "unknown function '%s'", nd->name);
+    if (strcmp(nd->name, "main") == 0)
+        die_at(nd->line, nd->col, "main() is the entry point and cannot be called");
     int nargs = count_list(nd->a);
     int nparams = count_list(callee->fn->a);
     if (nargs != nparams)
@@ -732,10 +744,12 @@ static Type check_call(Node *nd) {
         arg = arg->next;
         param = param->next;
     }
-    if (fn->profile != PR_SCRIPT && callee->fn->cap_io && !fn->cap_io)
-        die_at(nd->line, nd->col,
-               "%s() calls %s() which needs @cap(io) - declare it here too",
-               fn->name, nd->name);
+    if (curinfo->ncalls == curinfo->capcalls) {
+        curinfo->capcalls = curinfo->capcalls ? curinfo->capcalls * 2 : 8;
+        curinfo->calls = xrealloc(curinfo->calls,
+                                  (size_t)curinfo->capcalls * sizeof(Node *));
+    }
+    curinfo->calls[curinfo->ncalls++] = nd;  /* effects: see check_effects() */
     nd->type = callee->fn->type;
     return nd->type;
 }
@@ -779,6 +793,7 @@ static Type check_expr(Node *nd) {
                         die_at(nd->line, nd->col,
                                "@no_alloc: string concatenation allocates, "
                                "not allowed in %s()", curinfo->fn->name);
+                    curinfo->allocates = true;
                     nd->type = TY_STR;
                     return TY_STR;
                 }
@@ -829,6 +844,9 @@ static void check_stmt(Node *nd) {
             if (nd->declared != TY_UNKNOWN && nd->declared != value)
                 die_at(nd->line, nd->col, "variable '%s': declared %s, got %s",
                        nd->name, type_name(nd->declared), type_name(value));
+            if (value == TY_NONE)
+                die_at(nd->line, nd->col, "variable '%s' would hold none: "
+                       "the right side returns nothing", nd->name);
             nd->sym = add_local(nd->name, value);
             nd->type = value;
             break;
@@ -855,6 +873,7 @@ static void check_stmt(Node *nd) {
                     die_at(nd->line, nd->col,
                            "@no_alloc: string concatenation allocates, "
                            "not allowed in %s()", fn->name);
+                if (target == TY_STR) curinfo->allocates = true;
             } else {
                 if (target != TY_INT || value != TY_INT)
                     die_at(nd->line, nd->col, "operator %s needs int operands", nd->op);
@@ -907,6 +926,50 @@ static void check_block(Node *block) {
     curinfo->nvisible = mark;
 }
 
+/* True when every path through the block ends in a return. */
+static bool always_returns(Node *block) {
+    Node *last = block ? block->a : NULL;
+    if (!last) return false;
+    while (last->next) last = last->next;
+    if (last->kind == ND_BLOCK) return always_returns(last);
+    if (last->kind == ND_IF) return always_returns(last->b) && always_returns(last->c);
+    return last->kind == ND_RETURN;
+}
+
+/* Effects follow calls: spread them from callee to caller until nothing
+   changes, then hold every function to what it promised. Script functions
+   promise nothing, but whoever calls them still inherits what they do. */
+static void check_effects(void) {
+    for (int i = 0; i < nfninfos; i++)
+        if (fninfos[i].fn->cap_io) fninfos[i].does_io = true;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int i = 0; i < nfninfos; i++) {
+            FnInfo *f = &fninfos[i];
+            for (int j = 0; j < f->ncalls; j++) {
+                FnInfo *callee = find_fn(f->calls[j]->name);
+                if (callee->does_io && !f->does_io) f->does_io = changed = true;
+                if (callee->allocates && !f->allocates) f->allocates = changed = true;
+            }
+        }
+    }
+    for (int i = 0; i < nfninfos; i++) {
+        FnInfo *f = &fninfos[i];
+        for (int j = 0; j < f->ncalls; j++) {
+            Node *call = f->calls[j];
+            FnInfo *callee = find_fn(call->name);
+            if (f->fn->profile != PR_SCRIPT && callee->does_io && !f->fn->cap_io)
+                die_at(call->line, call->col,
+                       "%s() calls %s() which needs @cap(io) - declare it here too",
+                       f->fn->name, call->name);
+            if (f->fn->no_alloc && callee->allocates)
+                die_at(call->line, call->col,
+                       "@no_alloc: %s() calls %s() which allocates",
+                       f->fn->name, call->name);
+        }
+    }
+}
+
 static void check_program(Node *program, bool need_main) {
     nfninfos = count_list(program);
     fninfos = xmalloc(sizeof(FnInfo) * (size_t)(nfninfos ? nfninfos : 1));
@@ -955,14 +1018,12 @@ static void check_program(Node *program, bool need_main) {
             add_local(p->name, p->type);
         check_block(fn->b);
         if (fn->type != TY_NONE) {
-            Node *last = NULL;
-            for (Node *s = fn->b->a; s; s = s->next) last = s;
-            if (!last || last->kind != ND_RETURN)
+            if (!always_returns(fn->b))
                 die_at(fn->line, fn->col,
-                       "%s() must end with a return statement in the native subset",
-                       fn->name);
+                       "%s() must return a value on every path", fn->name);
         }
     }
+    check_effects();
     if (need_main && !have_main)
         die("no fn main() found");
 }
@@ -973,6 +1034,7 @@ static FILE *out = NULL;
 static int reg_counter = 0;
 static int label_counter = 0;
 static bool terminated = false;
+static const char *source_name = "";
 
 static Node **string_literals = NULL;
 static int nstrings = 0, capstrings = 0;
@@ -998,10 +1060,10 @@ static char *new_reg(void) {
     return xasprintf("%%r%d", reg_counter++);
 }
 
-static void emit_string_global(int id, const char *s) {
+static void emit_message(const char *name, const char *s) {
     size_t len = strlen(s);
-    fprintf(out, "@.str%d = private unnamed_addr constant [%zu x i8] c\"",
-            id, len + 1);
+    fprintf(out, "@.%s = private unnamed_addr constant [%zu x i8] c\"",
+            name, len + 1);
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
         if (c >= 32 && c < 127 && c != '"' && c != '\\')
@@ -1010,6 +1072,12 @@ static void emit_string_global(int id, const char *s) {
             fprintf(out, "\\%02X", c);
     }
     fprintf(out, "\\00\"\n");
+}
+
+static void emit_string_global(int id, const char *s) {
+    char *name = xasprintf("str%d", id);
+    emit_message(name, s);
+    free(name);
 }
 
 static char *emit_expr(Node *nd);
@@ -1058,10 +1126,45 @@ static char *emit_call(Node *nd) {
     return reg ? reg : xstrdup("0");
 }
 
+/* && and || only evaluate the right side when it can change the answer. */
+static char *emit_logic(Node *nd) {
+    bool is_and = strcmp(nd->op, "&&") == 0;
+    char *left = emit_expr(nd->a);
+    int id = label_counter++;
+    fprintf(out, "  br label %%logicl%d\nlogicl%d:\n", id, id);
+    if (is_and)
+        fprintf(out, "  br i1 %s, label %%logicr%d, label %%logicend%d\n", left, id, id);
+    else
+        fprintf(out, "  br i1 %s, label %%logicend%d, label %%logicr%d\n", left, id, id);
+    fprintf(out, "logicr%d:\n", id);
+    char *right = emit_expr(nd->b);
+    fprintf(out, "  br label %%logicx%d\nlogicx%d:\n", id, id);
+    fprintf(out, "  br label %%logicend%d\nlogicend%d:\n", id, id);
+    char *reg = new_reg();
+    fprintf(out, "  %s = phi i1 [ %s, %%logicl%d ], [ %s, %%logicx%d ]\n",
+            reg, is_and ? "false" : "true", id, right, id);
+    return reg;
+}
+
+/* Arithmetic goes through helpers that stop the program with a line number
+   on overflow or division by zero, instead of giving a wrong answer. */
+static char *emit_arith(const char *helper, const char *left, const char *right, int line) {
+    char *reg = new_reg();
+    fprintf(out, "  %s = call i64 @ondra_%s(i64 %s, i64 %s, i32 %d)\n",
+            reg, helper, left, right, line);
+    return reg;
+}
+
 static char *emit_binary(Node *nd) {
+    if (strcmp(nd->op, "&&") == 0 || strcmp(nd->op, "||") == 0) return emit_logic(nd);
     char *left = emit_expr(nd->a);
     char *right = emit_expr(nd->b);
     const char *op = nd->op;
+    if (nd->type == TY_INT) {
+        const char *helper = *op == '+' ? "add" : *op == '-' ? "sub"
+                           : *op == '*' ? "mul" : *op == '/' ? "div" : "mod";
+        return emit_arith(helper, left, right, nd->line);
+    }
     char *reg = new_reg();
     if (strcmp(op, "+") == 0 && nd->type == TY_STR) {
         const char *helper = "ondra_concat";
@@ -1076,19 +1179,6 @@ static char *emit_binary(Node *nd) {
         fprintf(out, "  %s = call i32 @strcmp(ptr %s, ptr %s)\n", cmp, left, right);
         fprintf(out, "  %s = icmp %s i32 %s, 0\n", reg,
                 strcmp(op, "==") == 0 ? "eq" : "ne", cmp);
-        return reg;
-    }
-    const char *instr = NULL;
-    if (strcmp(op, "+") == 0) instr = "add";
-    else if (strcmp(op, "-") == 0) instr = "sub";
-    else if (strcmp(op, "*") == 0) instr = "mul";
-    else if (strcmp(op, "/") == 0) instr = "sdiv";
-    else if (strcmp(op, "%") == 0) instr = "srem";
-    else if (strcmp(op, "&&") == 0) instr = "and";
-    else if (strcmp(op, "||") == 0) instr = "or";
-    if (instr) {
-        fprintf(out, "  %s = %s %s %s, %s\n", reg, instr,
-                llvm_type(nd->a->type), left, right);
         return reg;
     }
     const char *pred = NULL;
@@ -1120,11 +1210,9 @@ static char *emit_expr(Node *nd) {
         }
         case ND_UNARY: {
             char *value = emit_expr(nd->a);
+            if (strcmp(nd->op, "-") == 0) return emit_arith("sub", "0", value, nd->line);
             char *reg = new_reg();
-            if (strcmp(nd->op, "-") == 0)
-                fprintf(out, "  %s = sub i64 0, %s\n", reg, value);
-            else
-                fprintf(out, "  %s = xor i1 %s, true\n", reg, value);
+            fprintf(out, "  %s = xor i1 %s, true\n", reg, value);
             return reg;
         }
         case ND_BINARY: return emit_binary(nd);
@@ -1260,6 +1348,58 @@ static void emit_fn(FnInfo *info) {
     fprintf(out, "}\n\n");
 }
 
+/* Checked arithmetic. alwaysinline keeps the good path as fast as plain
+   instructions plus one never-taken branch. */
+static void emit_checked_math(void) {
+    fprintf(out,
+        "declare i32 @fflush(ptr)\n"
+        "declare i32 @dprintf(i32, ptr, ...)\n"
+        "declare void @exit(i32) noreturn\n"
+        "define internal void @ondra_trap(ptr %%msg, i32 %%line) noreturn cold noinline {\n"
+        "  %%a = call i32 @fflush(ptr null)\n"
+        "  %%b = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @.trap_fmt, ptr @.source_name, i32 %%line, ptr %%msg)\n"
+        "  call void @exit(i32 1)\n"
+        "  unreachable\n"
+        "}\n\n");
+    static const char *names[] = {"add", "sub", "mul"};
+    for (int i = 0; i < 3; i++)
+        fprintf(out,
+            "declare {i64, i1} @llvm.s%s.with.overflow.i64(i64, i64)\n"
+            "define internal i64 @ondra_%s(i64 %%a, i64 %%b, i32 %%line) alwaysinline {\n"
+            "  %%p = call {i64, i1} @llvm.s%s.with.overflow.i64(i64 %%a, i64 %%b)\n"
+            "  %%v = extractvalue {i64, i1} %%p, 0\n"
+            "  %%o = extractvalue {i64, i1} %%p, 1\n"
+            "  br i1 %%o, label %%bad, label %%ok\n"
+            "bad:\n"
+            "  call void @ondra_trap(ptr @.trap_overflow, i32 %%line)\n"
+            "  unreachable\n"
+            "ok:\n"
+            "  ret i64 %%v\n"
+            "}\n\n", names[i], names[i], names[i]);
+    /* x / -1 is 0 - x (which may overflow) and x %% -1 is 0; the CPU
+       instruction itself is undefined for the smallest int. */
+    for (int i = 0; i < 2; i++)
+        fprintf(out,
+            "define internal i64 @ondra_%s(i64 %%a, i64 %%b, i32 %%line) alwaysinline {\n"
+            "  %%z = icmp eq i64 %%b, 0\n"
+            "  br i1 %%z, label %%bad, label %%nonzero\n"
+            "bad:\n"
+            "  call void @ondra_trap(ptr @.trap_div, i32 %%line)\n"
+            "  unreachable\n"
+            "nonzero:\n"
+            "  %%m = icmp eq i64 %%b, -1\n"
+            "  br i1 %%m, label %%minus, label %%plain\n"
+            "minus:\n"
+            "  %%n = %s\n"
+            "  ret i64 %%n\n"
+            "plain:\n"
+            "  %%v = %s i64 %%a, %%b\n"
+            "  ret i64 %%v\n"
+            "}\n\n", i ? "mod" : "div",
+            i ? "add i64 0, 0" : "call i64 @ondra_sub(i64 0, i64 %a, i32 %line)",
+            i ? "srem" : "sdiv");
+}
+
 static void emit_program(Node *program, FILE *dest) {
     out = dest;
     collect_strings(program);
@@ -1288,7 +1428,12 @@ static void emit_program(Node *program, FILE *dest) {
     fprintf(out, "@.empty_str = private unnamed_addr constant [1 x i8] c\"\\00\"\n");
     for (int i = 0; i < nstrings; i++)
         emit_string_global(i, string_literals[i]->str);
+    emit_message("trap_fmt", "%s:%d: error: %s\n");
+    emit_message("trap_overflow", "integer overflow");
+    emit_message("trap_div", "division by zero");
+    emit_message("source_name", source_name);
     fprintf(out, "\n");
+    emit_checked_math();
     /* runtime helpers (string concatenation; leaks for now, see DESIGN.md) */
     fprintf(out,
         "define ptr @ondra_concat(ptr %%a, ptr %%b) {\n"
@@ -1391,6 +1536,7 @@ int main(int argc, char **argv) {
     bool is_build = strcmp(command, "build") == 0;
     bool is_check = strcmp(command, "check") == 0;
     bool is_emit = strcmp(command, "emit-llvm") == 0;
+    source_name = input;
     if (!is_build && !is_check && !is_emit) {
         usage();
         return 1;
@@ -1405,7 +1551,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < nfninfos; i++) {
             Node *fn = fninfos[i].fn;
             printf("%s(): profile=%s%s%s\n", fn->name, profile_name(fn->profile),
-                   fn->cap_io ? " caps=io" : "",
+                   fn->cap_io ? " caps=io" : fninfos[i].does_io ? " caps=io (inferred)" : "",
                    fn->no_alloc ? " no_alloc" : "");
         }
         printf("check ok\n");
