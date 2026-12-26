@@ -9,6 +9,7 @@
 Starts easy like a script, gets strict when you ask, compiles to a fast native program.</p>
 
 <p align="center">
+  <a href="https://developersglobal.github.io/ondra/">Website</a> ·
   <a href="GUIDE.md">Learn it in 10 minutes</a> ·
   <a href="examples">Examples</a> ·
   <a href="DESIGN.md">Design and roadmap</a>
@@ -135,3 +136,6 @@ docs/         the website
 
 Run `make test` before sending a change.
 
+## License
+
+[MIT](LICENSE)
