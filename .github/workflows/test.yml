@@ -1,0 +1,49 @@
+name: tests
+on:
+  push:
+    branches: [main, "ci/**", "feature/**", "fix/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest }
+          - { name: Linux x86-64, os: ubuntu-24.04 }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            [ -x /opt/homebrew/opt/lld/bin/wasm-ld ] || brew install lld
+          else
+            sudo apt-get update -q && sudo apt-get install -yq clang lld make
+          fi
+          clang --version
+      - run: make
+      - name: Compiler tests
+        run: |
+          make test | tee tests.log
+          if grep '^skipped' tests.log; then echo "nothing may be skipped here"; exit 1; fi
+        shell: bash
+      - name: Install and run, as in the guide
+        run: |
+          make install PREFIX="$HOME/ondra-test"
+          "$HOME/ondra-test/bin/ondrac" run examples/hello.ondra
+      - name: Build the game
+        run: make game
+      - name: Reference interpreter tests
+        run: python3 -m unittest discover -s reference/tests

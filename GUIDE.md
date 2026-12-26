@@ -15,6 +15,12 @@ You need a Mac or Linux computer with `clang`. On a Mac, this installs it:
 xcode-select --install
 ```
 
+On Ubuntu 24.04 or newer:
+
+```bash
+sudo apt install clang make
+```
+
 Then, inside the Ondra folder:
 
 ```bash

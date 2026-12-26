@@ -39,7 +39,8 @@ fn main() {
 
 ## Install
 
-You need macOS or Linux with `clang` (on a Mac: `xcode-select --install`).
+You need macOS or Linux with `clang` 15 or newer (on a Mac: `xcode-select --install`;
+on Ubuntu 24.04: `sudo apt install clang make`).
 
 ```bash
 git clone https://github.com/DevelopersGlobal/ondra
