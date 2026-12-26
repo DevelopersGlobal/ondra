@@ -1,0 +1,45 @@
+fn sieve(n: int) -> int {
+  let prime: list[bool] = []
+  for i in range(n + 1) { push(prime, i > 1) }
+  let i = 2
+  while i * i <= n {
+    if prime[i] {
+      let j = i * i
+      while j <= n { prime[j] = false  j += i }
+    }
+    i += 1
+  }
+  let count = 0
+  for p in prime { if p { count += 1 } }
+  return count
+}
+fn sort(xs: list[int], lo: int, hi: int) -> none {
+  if lo >= hi { return }
+  let pivot = xs[(lo + hi) / 2]
+  let i = lo
+  let j = hi
+  while i <= j {
+    while xs[i] < pivot { i += 1 }
+    while xs[j] > pivot { j -= 1 }
+    if i <= j {
+      let t = xs[i]
+      xs[i] = xs[j]
+      xs[j] = t
+      i += 1
+      j -= 1
+    }
+  }
+  sort(xs, lo, j)
+  sort(xs, i, hi)
+}
+fn main() {
+  print(sieve(20000000))
+  let xs: list[int] = []
+  let seed = 42
+  for i in range(5000000) { seed = (seed * 1103515245 + 12345) % 2147483648  push(xs, seed) }
+  sort(xs, 0, len(xs) - 1)
+  print(xs[0]) print(xs[2500000])
+  let s = ""
+  for i in range(3000000) { s += "ab" }
+  print(len(s))
+}

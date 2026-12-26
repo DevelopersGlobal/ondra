@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ondra: one language, three profiles</title>
+<meta name="description" content="Ondra is a small language that starts easy like a script, grows strict when you ask, and compiles to a fast native program.">
+<meta property="og:title" content="Ondra: one language, three profiles">
+<meta property="og:description" content="Starts easy like a script, grows strict when you ask, and compiles to a fast native program.">
+<meta property="og:image" content="https://developersglobal.github.io/ondra/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffb81c">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="OndraRing.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: "Ondra Ring"; src: url(OndraRing.woff2) format("woff2"); font-display: swap; }
+:root {
+  --sun: #ffb81c; --ink: #1d1238; --lift: #2b1d50; --soft: #cfc4ea;
+  --gap: clamp(1.25rem, 5vw, 4.5rem);
+  --display: "Ondra Ring", "Avenir Next", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; }
+body { font: 1.0625rem/1.6 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif; color: var(--ink); background: var(--sun); }
+a { color: inherit; text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; border-radius: 4px; }
+h1, h2, .word { font-family: var(--display); font-weight: 400; text-transform: lowercase; line-height: 1; text-wrap: balance; }
+h1 { font-size: clamp(3rem, 8.4vw, 7.25rem); letter-spacing: -.02em; }
+h2 { font-size: clamp(2.1rem, 4.6vw, 3.75rem); letter-spacing: -.01em; }
+section, header, footer { padding: clamp(3rem, 8vw, 6.5rem) var(--gap); }
+.wrap { max-width: 74rem; margin: 0 auto; }
+.ink { background: var(--ink); color: #fff; }
+.ink h2 { color: var(--sun); }
+.lede { max-width: 36rem; margin-top: 1.25rem; font-size: 1.1875rem; }
+
+nav { display: flex; gap: 1.5rem; align-items: baseline; padding: 1.5rem var(--gap); max-width: calc(74rem + 2 * var(--gap)); margin: 0 auto; }
+nav .word { font-size: 2rem; text-decoration: none; margin-right: auto; }
+header { position: relative; overflow: hidden; padding-top: clamp(2rem, 6vw, 5rem); }
+header .wrap { position: relative; z-index: 1; }
+.halo { position: absolute; width: min(58vw, 46rem); right: max(-16vw, -14rem); top: 50%; translate: 0 -46%; opacity: .13; }
+.install { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 2.25rem; }
+.install code { background: var(--ink); color: #fff; padding: .85rem 1.1rem; border-radius: .6rem; font: .9375rem/1.5 var(--mono); overflow-x: auto; max-width: 100%; white-space: pre; }
+button { font: inherit; font-weight: 600; color: var(--ink); background: none; border: 2px solid; border-radius: .6rem; padding: .5rem 1.1rem; min-height: 2.9rem; cursor: pointer; }
+button:hover { background: var(--ink); color: var(--sun); border-color: var(--ink); }
+.small { margin-top: 1rem; font-size: .9375rem; }
+
+/* the dial */
+.dial { display: grid; grid-template-columns: minmax(0, 17rem) minmax(0, 1fr); gap: clamp(2rem, 6vw, 5rem); align-items: center; margin-top: 3rem; border: 0; padding: 0; min-width: 0; }
+.ring { width: 100%; display: block; }
+.ring .hole { transform-origin: 44px 44px; transition: transform .5s cubic-bezier(.3, 1.4, .5, 1); }
+.stops { display: flex; margin-top: 1.75rem; border: 2px solid var(--sun); border-radius: .6rem; overflow: hidden; }
+.stops label { flex: 1; text-align: center; font: 1.35rem/1 var(--display); padding: .8rem .2rem .9rem; cursor: pointer; color: var(--sun); }
+.stops input { position: absolute; opacity: 0; }
+.stops input:checked + label { background: var(--sun); color: var(--ink); }
+.stops input:focus-visible + label { outline: 3px solid #fff; outline-offset: -5px; }
+pre { font: .9375rem/1.7 var(--mono); overflow-x: auto; background: var(--lift); padding: 1.25rem 1.4rem; border-radius: .8rem .8rem 0 0; }
+pre b { color: var(--sun); font-weight: 400; }
+pre i { color: var(--soft); font-style: normal; }
+#code { min-height: 15.2rem; }
+.says { background: #120a26; padding: 1.1rem 1.4rem; border-radius: 0 0 .8rem .8rem; font: .9375rem/1.6 var(--mono); min-height: 6.4rem; overflow-wrap: anywhere; }
+.says span { display: block; color: var(--soft); font-family: "Avenir Next", system-ui, sans-serif; margin-top: .3rem; }
+
+/* speed */
+.races { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 2.5rem; margin-top: 3rem; }
+.races table { width: 100%; border-collapse: collapse; }
+caption { text-align: left; font-weight: 600; padding-bottom: .75rem; }
+.races th { font-weight: 400; text-align: left; width: 4.6rem; padding: .3rem 0; }
+.races td { padding: .3rem 0; font-variant-numeric: tabular-nums; }
+.bar { display: flex; align-items: center; gap: .6rem; }
+.bar::before { content: ""; width: calc(var(--v) * 70%); height: 1.1rem; border: 2px solid var(--ink); border-radius: 0 .55rem .55rem 0; }
+.us { font-weight: 700; }
+.us .bar::before { background: var(--ink); }
+
+.can { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 2.25rem 4rem; margin-top: 2.75rem; }
+.can h3 { font-size: 1.125rem; color: var(--sun); margin-bottom: .3rem; }
+.can p { color: #ece7f8; }
+.not { margin-top: 3.5rem; border-left: 4px solid var(--sun); padding-left: 1.25rem; max-width: 44rem; }
+ol { padding: 0; list-style: none; margin-top: 2.5rem; display: grid; gap: 1.5rem; max-width: 46rem; }
+ol pre { background: var(--ink); color: #fff; border-radius: .6rem; margin-top: .5rem; }
+footer { padding-block: 3rem; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: baseline; }
+footer .word { font-size: 2.5rem; color: var(--sun); margin-right: auto; }
+@media (max-width: 46rem) {
+  .dial { grid-template-columns: minmax(0, 1fr); }
+  .ring { width: 11rem; margin: 0 auto; }
+  nav { gap: 1rem; }
+  .install code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre, .says { font-size: .8125rem; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<nav aria-label="Main">
+  <a class="word" href="#top">ondra</a>
+  <a href="https://github.com/DevelopersGlobal/ondra/blob/main/GUIDE.md">Guide</a>
+  <a href="https://github.com/DevelopersGlobal/ondra">GitHub</a>
+</nav>
+
+<header id="top">
+  <svg class="halo" viewBox="0 0 100 100" aria-hidden="true"><path fill="#1d1238" fill-rule="evenodd" d="M4.00 50.00a46.00 46.00 0 1 0 92.00 0a46.00 46.00 0 1 0 -92.00 0ZM15.21 44.19a28.98 28.98 0 1 0 57.96 0a28.98 28.98 0 1 0 -57.96 0Z"/></svg>
+  <div class="wrap">
+    <h1>one language.<br>three profiles.</h1>
+    <p class="lede">Ondra starts easy like a script, gets strict when you ask it to, and compiles to a fast native program. The code you prototype with is the code you ship.</p>
+    <div class="install">
+      <code id="cmd">git clone https://github.com/DevelopersGlobal/ondra
+cd ondra &amp;&amp; make install</code>
+      <button type="button" id="copy">Copy</button>
+    </div>
+    <p class="small">For macOS and Linux. Needs clang. Ondra is young: good for learning and experiments, not for production.</p>
+  </div>
+</header>
+
+<section class="ink">
+  <div class="wrap">
+    <h2>turn the dial</h2>
+    <p class="lede">Strictness is a setting on each function. The code below means the same thing in every profile. What changes is how much Ondra makes you spell out.</p>
+    <fieldset class="dial">
+      <legend hidden>Profile</legend>
+      <div>
+        <svg class="ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="#ffb81c"/><circle class="hole" cx="44" cy="44" r="29" fill="#1d1238"/></svg>
+        <div class="stops">
+          <input type="radio" name="p" id="script" checked><label for="script">script</label>
+          <input type="radio" name="p" id="app"><label for="app">app</label>
+          <input type="radio" name="p" id="system"><label for="system">system</label>
+        </div>
+      </div>
+      <div>
+        <pre id="code" tabindex="0" aria-label="Example code"></pre>
+        <div class="says" id="says" aria-live="polite"></div>
+      </div>
+    </fieldset>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>in the same league as c and rust</h2>
+    <p class="lede">Ondra compiles through LLVM, the same engine behind Rust and Swift. It also checks every list position, overflow and division while your program runs.</p>
+    <div class="races">
+      <table><caption>Fibonacci, 866 million calls</caption><tbody>
+        <tr class=us><th scope="row">Ondra</th><td><div class="bar" style="--v:0.419">1.03</div></td></tr>
+        <tr><th scope="row">C</th><td><div class="bar" style="--v:0.333">0.82</div></td></tr>
+        <tr><th scope="row">Rust</th><td><div class="bar" style="--v:0.333">0.82</div></td></tr>
+        <tr><th scope="row">Go</th><td><div class="bar" style="--v:0.366">0.90</div></td></tr>
+        <tr><th scope="row">Node</th><td><div class="bar" style="--v:1.000">2.46</div></td></tr>
+      </tbody></table>
+      <table><caption>Primes below 5 million</caption><tbody>
+        <tr class=us><th scope="row">Ondra</th><td><div class="bar" style="--v:0.663">0.59</div></td></tr>
+        <tr><th scope="row">C</th><td><div class="bar" style="--v:0.663">0.59</div></td></tr>
+        <tr><th scope="row">Rust</th><td><div class="bar" style="--v:0.730">0.65</div></td></tr>
+        <tr><th scope="row">Go</th><td><div class="bar" style="--v:0.517">0.46</div></td></tr>
+        <tr><th scope="row">Node</th><td><div class="bar" style="--v:1.000">0.89</div></td></tr>
+      </tbody></table>
+      <table><caption>Lists: sieve, sort, build text</caption><tbody>
+        <tr class=us><th scope="row">Ondra</th><td><div class="bar" style="--v:0.354">0.56</div></td></tr>
+        <tr><th scope="row">C</th><td><div class="bar" style="--v:0.329">0.52</div></td></tr>
+        <tr><th scope="row">Rust</th><td><div class="bar" style="--v:0.361">0.57</div></td></tr>
+        <tr><th scope="row">Go</th><td><div class="bar" style="--v:0.418">0.66</div></td></tr>
+        <tr><th scope="row">Node</th><td><div class="bar" style="--v:1.000">1.58</div></td></tr>
+      </tbody></table>
+    </div>
+    <p class="small">Seconds, lower is better. Best of 5 runs on an Apple silicon Mac. Python took 19 to 53 seconds, too long to draw here. On Fibonacci, Ondra is slower than C and Rust because it checks every addition for overflow. <a href="https://github.com/DevelopersGlobal/ondra/tree/main/bench">Run them yourself</a>.</p>
+  </div>
+</section>
+
+<section class="ink">
+  <div class="wrap">
+    <h2>small on purpose</h2>
+    <div class="can">
+      <div><h3>You can see what code does</h3><p>An app function that prints has to say so, even when the printing happens five calls away. Handy when a person or an AI hands you code.</p></div>
+      <div><h3>Memory looks after itself</h3><p>Text and lists are freed the moment nothing uses them. No garbage collector, no manual cleanup.</p></div>
+      <div><h3>Mistakes stop, with a line number</h3><p>A bad list position or an overflow ends the program and names the line, instead of carrying on with a wrong answer.</p></div>
+      <div><h3>Tests live beside the code</h3><p>Write a test block under a function and run <code>ondrac test</code>. Each one runs on its own.</p></div>
+    </div>
+    <p class="not">Not there yet: records, reading files, networking, modules and WebAssembly. Records come next.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>say hello</h2>
+    <ol>
+      <li>Save this as <strong>hello.ondra</strong>:<pre tabindex="0"><b>fn</b> main() {
+  <b>let</b> names = ["Asha", "Ravi"]
+  <b>for</b> name <b>in</b> names {
+    print("Hello, " + name)
+  }
+}</pre></li>
+      <li>Run it:<pre tabindex="0">ondrac run hello.ondra
+<i>Hello, Asha
+Hello, Ravi</i></pre></li>
+      <li>Keep going with the <a href="https://github.com/DevelopersGlobal/ondra/blob/main/GUIDE.md">10-minute guide</a>. No compiler knowledge needed.</li>
+    </ol>
+  </div>
+</section>
+
+<footer class="ink">
+  <div class="wrap">
+    <span class="word">ondra</span>
+    <a href="https://github.com/DevelopersGlobal/ondra">Source</a>
+    <a href="https://github.com/DevelopersGlobal/ondra/blob/main/GUIDE.md">Guide</a>
+    <a href="https://github.com/DevelopersGlobal/ondra/blob/main/DESIGN.md">Design notes</a>
+  </div>
+</footer>
+
+<script>
+// Code and messages are copied from real `ondrac check` runs.
+const body = `<b>fn</b> price(n: int) -> str {
+  print("pricing")
+  <b>return</b> "total: " + n * 2
+}`;
+const stops = {
+  script: [1.22, body, "check ok", "Nothing to declare. Ondra still notices that price() prints."],
+  app: [1, `<b>@profile(app)</b>\n${body}`,
+    "error: 3:3: price() uses print() but does not declare @cap(io)",
+    "Add @cap(io) and it builds. Now every reader knows this function prints."],
+  system: [.68, `<b>@profile(system)</b>\n<b>@no_alloc</b>\n<b>@cap(io)</b>\n${body}`,
+    "error: 6:20: @no_alloc: string concatenation allocates, not allowed in price()",
+    "You promised no hidden memory use, so joining text is refused."],
+};
+const $ = id => document.getElementById(id);
+function show(name) {
+  const [size, code, says, note] = stops[name];
+  document.querySelector(".hole").style.transform = `scale(${size})`;
+  $("code").innerHTML = code;
+  $("says").textContent = says;
+  const more = document.createElement("span");
+  more.textContent = note;
+  $("says").append(more);
+}
+for (const name in stops) $(name).addEventListener("change", () => show(name));
+show(Object.keys(stops).find(n => $(n).checked) || "script");
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("cmd").textContent); $("copy").textContent = "Copied"; }
+  catch { $("copy").textContent = "Press Cmd+C"; getSelection().selectAllChildren($("cmd")); }
+  setTimeout(() => { $("copy").textContent = "Copy"; }, 2000);
+});
+</script>
+</body>
+</html>

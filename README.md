@@ -1,150 +1,137 @@
-# Ondra — one language, three profiles
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logo-dark.svg">
+    <img src="brand/logo.svg" alt="Ondra" width="300">
+  </picture>
+</p>
 
-Ondra is an attempt at one language that suits everything, behaving
-accordingly: easy like a scripting language, maintainable like an app
-language, fast like a systems language. Same syntax and meaning
-everywhere; strictness is a dial you turn per function.
+<p align="center"><b>One language, three profiles.</b><br>
+Starts easy like a script, gets strict when you ask, compiles to a fast native program.</p>
 
-The name **Ondra** comes from “one”: one language for every layer.
-
-- **script** — locals inferred, no ceremony. Prototype quickly.
-- **app** — types and capabilities (`@cap(io)`) required and checked.
-- **system** — types, capabilities, and `@no_alloc` enforced, compiled
-  to native code with no interpreter and no garbage collector (strings
-  and lists are reference counted and freed right away).
-
-**New here? Start with [GUIDE.md](GUIDE.md)**: install, first program, and
-the whole language in 10 minutes.
-
-The aim is to have the scripting, app and systems layers in the same
-language, without a rewrite when a prototype grows up.
-
-## It has its own compiler now
-
-v0.1 was a Python interpreter, only to test the language shape.
-v0.2 replaced it with a real compiler, and v0.3 makes its checks
-trustworthy:
-
-```
-source.ondra -> lexer -> parser -> checker -> LLVM IR -> clang -O2
-             -> native executable
-```
-
-`compiler/ondrac.c` is one C file, no dependencies beyond libc.
-Python is not needed to build the compiler or run Ondra programs.
-The old interpreter lives in `reference/` only as a bootstrap oracle
-for features the native subset does not cover yet (records, pipelines). Long term, the frontend should be rewritten in Ondra
-itself — self-hosting, like Rust and Go.
-
-Ondra uses LLVM as its backend (through clang) instead of
-writing a code generator for every CPU from scratch.
-
-## Run it on your Mac
-
-Unzip this folder anywhere, open Terminal inside it, then:
-
-```bash
-make install    # puts ondrac in ~/.local/bin, then: ondrac run file.ondra
-make            # builds ./ondrac (needs clang; see below)
-make examples   # builds and runs hello, fib, sum_to
-make test       # compiler tests
-```
-
-Or step by step:
-
-```bash
-./ondrac build examples/fib.ondra -o fib
-./fib
-./ondrac check examples/fib.ondra
-./ondrac emit-llvm examples/fib.ondra
-./ondrac test examples/safe_math.ondra
-```
-
-If `make` or `clang` is missing, install Apple's command line tools
-once:
-
-```bash
-xcode-select --install
-```
-
-The result (`./fib`) is a normal native Mac executable. It does not
-need Python, Ondra, or anything else installed to run.
-
-## The idea in one file
+<p align="center">
+  <a href="GUIDE.md">Learn it in 10 minutes</a> ·
+  <a href="examples">Examples</a> ·
+  <a href="DESIGN.md">Design and roadmap</a>
+</p>
 
 ```ondra
-@profile(app)
-fn fib(n: int) -> int {
-  if n < 2 {
-    return n
-  }
-  return fib(n - 1) + fib(n - 2)
+fn total(prices: list[int]) -> int {
+  let sum = 0
+  for p in prices { sum += p }
+  return sum
 }
 
-@profile(app)
-@cap(io)
-fn main() -> none {
-  print("fib(20) = " + fib(20))
+test "adds prices" {
+  assert total([5, 10]) == 15
+}
+
+fn main() {
+  print("total: " + total([120, 80, 45]))
 }
 ```
 
-Remove `@cap(io)` and `./ondrac check` refuses it: a function must
-declare the effects it uses. This is useful for privacy, security, testing, and
-AI-generated code.
+> [!NOTE]
+> Ondra is young. It handles numbers, text, lists, functions and tests. It
+> cannot read files or use the network yet. Good for learning and experiments,
+> not for production.
 
-Effects follow calls to any depth. A `script` helper needs no
-annotations, but if it prints, every `app` or `system` function that
-reaches it must still declare `@cap(io)`. `ondrac check` shows what each
-function really does, including `caps=io (inferred)`. `@no_alloc` is
-followed the same way.
+## Install
 
-## What works today (native subset)
+You need macOS or Linux with `clang` (on a Mac: `xcode-select --install`).
 
-- `int`, `str`, `bool`, `none`, `list[...]` (nested too); typed function boundaries, inferred locals
-- Functions, recursion, `let`, assignment (`=`, `+=`, ...), `if/else`, `while`
-- `for i in range(end)` / `range(start, end)`, `break`, `continue`
-- `test "name" { assert ... }` blocks, run by `ondrac test`, one process each
-- Integer overflow and division by zero stop the program with `file:line`
-- Lists: `[1, 2]`, `xs[i]`, `xs[i] = v`, `push`, `len`, `for x in xs`; every
-  index is checked. Assigning or passing a list shares it.
-- Strings and lists are freed automatically, without a garbage collector
-- `ondrac run file.ondra` builds and runs in one step
-- `print`, `str`, `len`, string concatenation (`"n=" + n`), comparisons, logic
-- Profile checks: app/system require types; capabilities are checked
-  through every call, however deep
-- `@no_alloc` checks: allocating operations are rejected, including
-  inside anything the function calls
-- Errors with `line:col` locations
-- `build` (native executable), `check`, `emit-llvm`, `--version`
+```bash
+git clone https://github.com/DevelopersGlobal/ondra
+cd ondra
+make install
+ondrac run examples/hello.ondra
+```
 
-## What does not exist yet (honest list)
+If `make install` prints a line about `PATH`, run it and open a new terminal.
 
-- Records, pipelines, lambdas — still only in the `reference/`
-  interpreter. Records are the next step.
-- No removing list items yet, and no reading single characters of a str.
-- No WebAssembly target yet (it is step 2 in DESIGN.md).
-- No standard library beyond `print`, no package manager, formatter,
-  editor support, async/tasks, FFI, UI library, or verification
-  (property tests / model checking) yet.
-- `@no_alloc` covers allocating; letting go of the last reference to a
-  list can still free memory inside such a function.
-- `/` and `%` round toward zero, as in C; the reference interpreter
-  follows Python there, so results differ for negative numbers.
-- One file per program; no modules yet.
+## What makes it different
 
-Ondra v0.4 is a tiny
-compiler proving the shape: profiles + effects + native code.
-See `DESIGN.md` for the roadmap, in order.
+**Strictness is a dial, set per function.** The code means the same thing in
+every profile; only what you must spell out changes.
 
-## Layout
+| Profile | For | Ondra asks for |
+|---|---|---|
+| `script` (default) | Quick programs | Types on function inputs and outputs |
+| `@profile(app)` | Code you maintain | Also a declaration if it prints: `@cap(io)` |
+| `@profile(system)` | Code with tight limits | The same, usually with `@no_alloc`, which forbids allocating memory |
+
+**You can see what code is allowed to do.** Declarations follow calls to any
+depth, so nothing can print behind your back:
+
+```ondra
+fn helper() -> none { print("surprise") }
+
+@profile(app)
+fn tax(price: int) -> int {
+  helper()          // error: tax() calls helper() which needs @cap(io)
+  return price * 18 / 100
+}
+```
+
+**Mistakes stop with a line number.** Integer overflow, division by zero and
+bad list positions end the program instead of giving a wrong answer.
+
+**No garbage collector.** Text and lists are freed as soon as nothing uses them.
+
+## Speed
+
+| Seconds, lower is better | Ondra | C | Rust | Go | Node.js | Python |
+|---|---|---|---|---|---|---|
+| `fib`: recursive calls | 1.03 | 0.82 | 0.82 | 0.90 | 2.46 | 53.23 |
+| `primes`: loops and division | 0.59 | 0.59 | 0.65 | 0.46 | 0.89 | 44.30 |
+| `lists`: sieve, sort, build text | 0.56 | 0.52 | 0.57 | 0.66 | 1.58 | 19.02 |
+
+Best of 5 runs on an Apple silicon Mac (Python: one run). Ondra is in the same
+league as C, Rust and Go here, not ahead of them all: `fib` is slower because
+every addition is checked for overflow. Three small programs do not rank
+languages; run them on your own machine with `python3 bench/run.py`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `ondrac run file.ondra` | Build and run |
+| `ondrac build file.ondra -o app` | Make a standalone program |
+| `ondrac test file.ondra` | Run `test` blocks, each in its own process |
+| `ondrac check file.ondra` | Find mistakes and list what each function does |
+| `ondrac emit-llvm file.ondra` | Show the LLVM code |
+
+## What works, and what does not
+
+Works: `int`, `str`, `bool`, `list[...]` (nested too), functions, recursion,
+`let`, `if`, `while`, `for`, `break`, `continue`, `print`, `len`, `push`,
+`str`, `test`, `assert`.
+
+Not yet:
+
+- Records (next), modules, files, networking, decimals, WebAssembly
+- Removing list items, or reading single characters of a `str`
+- Lists are shared when assigned or passed, not copied
+- `/` and `%` round toward zero, as in C; the reference interpreter follows
+  Python, so results differ for negative numbers
+
+## How it works
 
 ```
-compiler/ondrac.c   the compiler (lexer, parser, checker, LLVM codegen, CLI)
-examples/           hello (script), fib (app), sum_to (system),
-                    safe_math (tests), lists
-GUIDE.md            beginner guide; its examples run as part of make test
-tests/run_tests.sh  native build + checker rejection tests
-reference/          v0.1 Python interpreter, bootstrap oracle only
-DESIGN.md           design notes, roadmap
-Makefile            make / make test / make examples / make clean
+file.ondra -> lexer -> parser -> checker -> LLVM IR -> clang -O2 -> program
 ```
+
+The compiler is one C file, `compiler/ondrac.c`, with no dependencies beyond
+`clang`. `reference/` holds the first version, a Python interpreter, kept to
+check that new features behave as designed.
+
+```
+GUIDE.md      beginner guide; its examples run as part of make test
+examples/     small programs to read and change
+tests/        compiler tests, including memory checks
+bench/        the speed comparison above
+brand/        logo and the Ondra Ring typeface, drawn by brand/build.py
+docs/         the website
+```
+
+Run `make test` before sending a change.
+

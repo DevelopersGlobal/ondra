@@ -1,0 +1,13 @@
+fn main() {
+  let count = 0
+  for n in range(2, 5000000) {
+    let prime = true
+    let d = 2
+    while d * d <= n {
+      if n % d == 0 { prime = false break }
+      d += 1
+    }
+    if prime { count += 1 }
+  }
+  print(count)
+}
