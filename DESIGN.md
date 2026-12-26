@@ -43,18 +43,18 @@ running Ondra programs.
 
 | Feature | Today | Later |
 |---|---|---|
-| Declared effects | `@cap(io)`, checked, transitive | `@cap(db.read)`, `@cap(network)`, fakes for tests |
+| Declared effects | `@cap(io)`, checked and inferred through every call | `@cap(db.read)`, `@cap(network)`, fakes for tests |
 | No garbage collector | Native code, `@no_alloc` checked | Ownership/arenas, inferred borrowing, no lifetime annotations |
 | LLVM backend, fast | clang -O2 native executables | ThinLTO, SIMD, benchmark suite with honest losses |
 | WebAssembly | Not yet | `--target wasm` via clang, browser + server |
 | Verification (model checking) | Not yet | `verify` specs for state machines |
-| Property tests | Not yet | `test` blocks with random inputs + shrinking |
+| Property tests | `test` blocks with `assert`, fixed inputs | Random inputs + shrinking |
 | Refinement types | Not yet | `type Month = int where 1 <= self && self <= 12` |
 | Metaprogramming (`@derive`) | Not yet | Compile-time functions, JSON derive |
 | Incremental compilation | Not yet | Reuse checks when only a body changes |
 | Native UI library | Not yet | One UI API for macOS/Linux/Windows/web |
 | Concurrency (structured, cancellable) | Not yet | Tasks + channels, no shared mutable state |
-| Zero unsafe | No unsafe in the subset | Keep it that way; FFI behind capabilities |
+| Zero unsafe | No unsafe in the subset; checked integer math | Keep it that way; FFI behind capabilities |
 
 What sets Ondra apart (the "suit all" part):
 

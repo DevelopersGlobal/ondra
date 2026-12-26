@@ -18,7 +18,8 @@ language, without a rewrite when a prototype grows up.
 ## It has its own compiler now
 
 v0.1 was a Python interpreter, only to test the language shape.
-v0.2 is a real compiler:
+v0.2 replaced it with a real compiler, and v0.3 makes its checks
+trustworthy:
 
 ```
 source.ondra -> lexer -> parser -> checker -> LLVM IR -> clang -O2
@@ -52,6 +53,7 @@ Or step by step:
 ./fib
 ./ondrac check examples/fib.ondra
 ./ondrac emit-llvm examples/fib.ondra
+./ondrac test examples/safe_math.ondra
 ```
 
 If `make` or `clang` is missing, install Apple's command line tools
@@ -86,20 +88,30 @@ Remove `@cap(io)` and `./ondrac check` refuses it: a function must
 declare the effects it uses. This is useful for privacy, security, testing, and
 AI-generated code.
 
+Effects follow calls to any depth. A `script` helper needs no
+annotations, but if it prints, every `app` or `system` function that
+reaches it must still declare `@cap(io)`. `ondrac check` shows what each
+function really does, including `caps=io (inferred)`. `@no_alloc` is
+followed the same way.
+
 ## What works today (native subset)
 
 - `int`, `str`, `bool`, `none`; typed function boundaries, inferred locals
 - Functions, recursion, `let`, assignment (`=`, `+=`, ...), `if/else`, `while`
+- `for i in range(end)` / `range(start, end)`, `break`, `continue`
+- `test "name" { assert ... }` blocks, run by `ondrac test`, one process each
+- Integer overflow and division by zero stop the program with `file:line`
 - `print`, string concatenation (`"n=" + n`), comparisons, logic
 - Profile checks: app/system require types; capabilities are checked
-  and must be declared by callers too
-- `@no_alloc` checks: allocating operations are rejected in system code
+  through every call, however deep
+- `@no_alloc` checks: allocating operations are rejected, including
+  inside anything the function calls
 - Errors with `line:col` locations
 - `build` (native executable), `check`, `emit-llvm`, `--version`
 
 ## What does not exist yet (honest list)
 
-- Lists, records, pipelines, lambdas, `for` — still only in the
+- Lists, records, pipelines, lambdas, `for` over lists — still only in the
   `reference/` interpreter. These need a runtime library and a memory
   model (ownership/arenas, no GC), which is the next big step.
 - No WebAssembly target yet (it is step 2 in DESIGN.md).
@@ -107,9 +119,11 @@ AI-generated code.
   editor support, async/tasks, FFI, UI library, or verification
   (property tests / model checking) yet.
 - String concatenation leaks memory for now; `@no_alloc` code avoids it.
+- `/` and `%` round toward zero, as in C; the reference interpreter
+  follows Python there, so results differ for negative numbers.
 - One file per program; no modules yet.
 
-Ondra v0.2 is a tiny
+Ondra v0.3 is a tiny
 compiler proving the shape: profiles + effects + native code.
 See `DESIGN.md` for the roadmap, in order.
 
@@ -117,7 +131,7 @@ See `DESIGN.md` for the roadmap, in order.
 
 ```
 compiler/ondrac.c   the compiler (lexer, parser, checker, LLVM codegen, CLI)
-examples/           hello (script), fib (app), sum_to (system)
+examples/           hello (script), fib (app), sum_to (system), safe_math (tests)
 tests/run_tests.sh  native build + checker rejection tests
 reference/          v0.1 Python interpreter, bootstrap oracle only
 DESIGN.md           design notes, roadmap

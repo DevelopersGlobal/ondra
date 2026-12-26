@@ -1,0 +1,43 @@
+// Test blocks live next to the code. Run them with:
+//   ./ondrac test examples/safe_math.ondra
+// Each test runs in its own process, so one failure cannot hide the others.
+
+@profile(system)
+@no_alloc
+fn gcd(a: int, b: int) -> int {
+  if b == 0 { return a } else { return gcd(b, a % b) }
+}
+
+@profile(system)
+@no_alloc
+fn count_primes(limit: int) -> int {
+  let found = 0
+  for n in range(2, limit) {
+    let prime = true
+    for d in range(2, n) {
+      if d * d > n { break }
+      if n % d == 0 {
+        prime = false
+        break
+      }
+    }
+    if prime { found += 1 }
+  }
+  return found
+}
+
+test "gcd" {
+  assert gcd(12, 18) == 6
+  assert gcd(7, 0) == 7
+}
+
+test "primes below 100" {
+  assert count_primes(100) == 25
+}
+
+@profile(app)
+@cap(io)
+fn main() -> none {
+  print("gcd(1071, 462) = " + gcd(1071, 462))
+  print("primes below 1000: " + count_primes(1000))
+}

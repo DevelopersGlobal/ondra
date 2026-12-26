@@ -1,5 +1,5 @@
 /*
- * ondrac - the Ondra compiler, v0.2.0 (tiny native subset)
+ * ondrac - the Ondra compiler, v0.3.0 (tiny native subset)
  *
  * Pipeline:  source -> lexer -> parser -> checker -> LLVM IR -> clang -O2
  *            -> native executable
@@ -12,12 +12,14 @@
  * itself (self-hosting), the way the Rust and Go compilers are.
  *
  * Native subset today: int/str/bool/none, functions, let, assignment,
- * if/else, while, recursion, print, string concatenation, and the
- * profile/capability/@no_alloc checks. Function boundaries must be
+ * if/else, while, for-in-range, break/continue, recursion, print, string
+ * concatenation, test blocks with assert, and the profile/capability/
+ * @no_alloc checks (followed through every call). Function boundaries must be
  * typed (a native compiler needs that); locals are inferred.
  */
 
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE  /* mkdtemp on macOS */
 
 #include <ctype.h>
 #include <errno.h>
@@ -28,7 +30,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ONDRA_VERSION "0.2.0"
+#define ONDRA_VERSION "0.3.0"
 
 /* ------------------------------------------------------------------ util */
 
@@ -142,7 +144,7 @@ static void push_token(TokenKind kind, char *text, long long ival, int line, int
 }
 
 static const char *MULTI_SYMS[] = {
-    "|>", "=>", "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "&&", "||", NULL
+    "|>", "=>", "->", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&&", "||", NULL
 };
 
 static void lex(const char *src) {
@@ -235,6 +237,7 @@ static void lex(const char *src) {
 
 typedef enum {
     ND_FN, ND_PARAM, ND_BLOCK, ND_LET, ND_ASSIGN, ND_RETURN, ND_IF, ND_WHILE,
+    ND_FOR, ND_BREAK, ND_CONTINUE, ND_ASSERT,
     ND_EXPR, ND_CALL, ND_VAR, ND_INT, ND_STR, ND_BOOL, ND_BINARY, ND_UNARY
 } NodeKind;
 
@@ -250,6 +253,7 @@ typedef struct Node {
     Profile profile;     /* fn only */
     bool cap_io;         /* fn only */
     bool no_alloc;       /* fn only */
+    bool is_test;        /* fn only: a test "..." { } block; str = its title */
     int sym;             /* resolved local index / string literal id */
     struct Node *a, *b, *c;  /* children (meaning per kind) */
     struct Node *next;       /* sibling list */
@@ -309,7 +313,8 @@ static void expect_sym(const char *s) {
 static bool is_keyword(const char *s) {
     static const char *kws[] = {
         "fn", "let", "return", "if", "else", "while", "for", "in",
-        "true", "false", "none", "and", "or", "not", NULL
+        "true", "false", "none", "and", "or", "not",
+        "break", "continue", "assert", NULL
     };
     for (int i = 0; kws[i]; i++) if (strcmp(s, kws[i]) == 0) return true;
     return false;
@@ -425,6 +430,19 @@ static Node *parse_fn(void) {
     return fn;
 }
 
+/* test "title" { ... }: compiled only by `ondrac test` */
+static Node *parse_test(void) {
+    static int ntests = 0;
+    Token *start = advance();
+    Node *fn = new_node(ND_FN, start->line, start->col);
+    fn->is_test = true;
+    fn->type = TY_NONE;
+    fn->str = advance()->text;
+    fn->name = xasprintf("test.%d", ntests++);  /* '.' cannot clash with user names */
+    fn->b = parse_block();
+    return fn;
+}
+
 static Node *parse_statement(void) {
     Token *tok = cur();
     if (at_kw("let")) {
@@ -470,14 +488,48 @@ static Node *parse_statement(void) {
         nd->b = parse_block();
         return nd;
     }
-    if (at_kw("for"))
-        die_at(tok->line, tok->col,
-               "for loops are not in the native subset yet (use while)");
+    if (at_kw("for")) {  /* for i in range(end) / range(start, end) */
+        advance();
+        Node *nd = new_node(ND_FOR, tok->line, tok->col);
+        nd->name = xstrdup(expect_ident("a loop variable")->text);
+        if (!at_kw("in"))
+            die_at(cur()->line, cur()->col, "expected 'in', got '%s'", cur()->text);
+        advance();
+        Token *range = cur();
+        if (!at_kw("range"))
+            die_at(range->line, range->col,
+                   "for loops only work over range(...) in the native subset");
+        advance();
+        expect_sym("(");
+        nd->a = parse_expr();
+        if (eat_sym(",")) {
+            nd->c = parse_expr();
+        } else {
+            nd->c = nd->a;
+            nd->a = new_node(ND_INT, range->line, range->col);
+        }
+        expect_sym(")");
+        nd->b = parse_block();
+        return nd;
+    }
+    if (at_kw("break") || at_kw("continue")) {
+        advance();
+        eat_sym(";");
+        return new_node(strcmp(tok->text, "break") == 0 ? ND_BREAK : ND_CONTINUE,
+                        tok->line, tok->col);
+    }
+    if (at_kw("assert")) {
+        advance();
+        Node *nd = new_node(ND_ASSERT, tok->line, tok->col);
+        nd->a = parse_expr();
+        eat_sym(";");
+        return nd;
+    }
     Node *expr = parse_expr();
     if (cur()->kind == TK_SYM &&
         (strcmp(cur()->text, "=") == 0 || strcmp(cur()->text, "+=") == 0 ||
          strcmp(cur()->text, "-=") == 0 || strcmp(cur()->text, "*=") == 0 ||
-         strcmp(cur()->text, "/=") == 0)) {
+         strcmp(cur()->text, "/=") == 0 || strcmp(cur()->text, "%=") == 0)) {
         Token *op = advance();
         if (expr->kind != ND_VAR)
             die_at(expr->line, expr->col, "invalid assignment target");
@@ -640,7 +692,8 @@ static Node *parse_program(void) {
     Node *fns = NULL;
     while (cur()->kind != TK_EOF) {
         if (eat_sym(";")) continue;
-        fns = list_append(fns, parse_fn());
+        bool is_test = at_kw("test") && tokens[pos + 1].kind == TK_STR;
+        fns = list_append(fns, is_test ? parse_test() : parse_fn());
     }
     return fns;
 }
@@ -667,6 +720,7 @@ typedef struct {
 static FnInfo *fninfos = NULL;
 static int nfninfos = 0;
 static FnInfo *curinfo = NULL;
+static int loop_depth = 0;
 
 static FnInfo *find_fn(const char *name) {
     for (int i = 0; i < nfninfos; i++)
@@ -908,7 +962,38 @@ static void check_stmt(Node *nd) {
             if (cond != TY_BOOL)
                 die_at(nd->line, nd->col, "while condition must be bool, got %s",
                        type_name(cond));
+            loop_depth++;
             check_block(nd->b);
+            loop_depth--;
+            break;
+        }
+        case ND_FOR: {
+            Type from = check_expr(nd->a), to = check_expr(nd->c);
+            if (from != TY_INT || to != TY_INT)
+                die_at(nd->line, nd->col, "range() needs int bounds, got %s and %s",
+                       type_name(from), type_name(to));
+            int mark = curinfo->nvisible;
+            /* sym: loop variable, sym+1: counter, sym+2: end. The last two have
+               names no program can spell, so the body cannot disturb the loop. */
+            nd->sym = add_local(nd->name, TY_INT);
+            add_local(" counter", TY_INT);
+            add_local(" end", TY_INT);
+            loop_depth++;
+            check_block(nd->b);
+            loop_depth--;
+            curinfo->nvisible = mark;
+            break;
+        }
+        case ND_BREAK:
+        case ND_CONTINUE:
+            if (!loop_depth)
+                die_at(nd->line, nd->col, "%s only works inside a loop",
+                       nd->kind == ND_BREAK ? "break" : "continue");
+            break;
+        case ND_ASSERT: {
+            Type cond = check_expr(nd->a);
+            if (cond != TY_BOOL)
+                die_at(nd->line, nd->col, "assert needs bool, got %s", type_name(cond));
             break;
         }
         case ND_EXPR:
@@ -1035,6 +1120,9 @@ static int reg_counter = 0;
 static int label_counter = 0;
 static bool terminated = false;
 static const char *source_name = "";
+static bool test_mode = false;     /* `ondrac test`: main() runs one test block */
+static char *break_label = NULL;   /* targets for the innermost loop */
+static char *continue_label = NULL;
 
 static Node **string_literals = NULL;
 static int nstrings = 0, capstrings = 0;
@@ -1223,6 +1311,15 @@ static char *emit_expr(Node *nd) {
     }
 }
 
+static void emit_loop_body(Node *body, char *on_break, char *on_continue) {
+    char *saved_break = break_label, *saved_continue = continue_label;
+    break_label = on_break;
+    continue_label = on_continue;
+    emit_block(body);
+    break_label = saved_break;
+    continue_label = saved_continue;
+}
+
 static void emit_stmt(Node *nd) {
     if (terminated) return;
     Node *fn = curinfo->fn;
@@ -1296,10 +1393,50 @@ static void emit_stmt(Node *nd) {
                     cond, id, id);
             fprintf(out, "whilebody%d:\n", id);
             terminated = false;
-            emit_block(nd->b);
+            emit_loop_body(nd->b, xasprintf("whileend%d", id), xasprintf("whilecond%d", id));
             if (!terminated) fprintf(out, "  br label %%whilecond%d\n", id);
             fprintf(out, "whileend%d:\n", id);
             terminated = false;
+            break;
+        }
+        case ND_FOR: {
+            int id = label_counter++, var = nd->sym, counter = var + 1, end = var + 2;
+            char *from = emit_expr(nd->a);
+            char *to = emit_expr(nd->c);
+            fprintf(out, "  store i64 %s, ptr %%v%d\n", from, counter);
+            fprintf(out, "  store i64 %s, ptr %%v%d\n", to, end);
+            fprintf(out, "  br label %%forcond%d\nforcond%d:\n", id, id);
+            char *i = new_reg(), *n = new_reg(), *more = new_reg();
+            fprintf(out, "  %s = load i64, ptr %%v%d\n", i, counter);
+            fprintf(out, "  %s = load i64, ptr %%v%d\n", n, end);
+            fprintf(out, "  %s = icmp slt i64 %s, %s\n", more, i, n);
+            fprintf(out, "  br i1 %s, label %%forbody%d, label %%forend%d\n", more, id, id);
+            fprintf(out, "forbody%d:\n", id);
+            fprintf(out, "  store i64 %s, ptr %%v%d\n", i, var);
+            terminated = false;
+            emit_loop_body(nd->b, xasprintf("forend%d", id), xasprintf("forstep%d", id));
+            if (!terminated) fprintf(out, "  br label %%forstep%d\n", id);
+            fprintf(out, "forstep%d:\n", id);
+            char *next = new_reg();  /* cannot overflow: the counter is below the end */
+            fprintf(out, "  %s = add nsw i64 %s, 1\n", next, i);
+            fprintf(out, "  store i64 %s, ptr %%v%d\n", next, counter);
+            fprintf(out, "  br label %%forcond%d\nforend%d:\n", id, id);
+            terminated = false;
+            break;
+        }
+        case ND_BREAK:
+        case ND_CONTINUE:
+            fprintf(out, "  br label %%%s\n",
+                    nd->kind == ND_BREAK ? break_label : continue_label);
+            terminated = true;
+            break;
+        case ND_ASSERT: {
+            int id = label_counter++;
+            char *ok = emit_expr(nd->a);
+            fprintf(out, "  br i1 %s, label %%assertok%d, label %%assertbad%d\n", ok, id, id);
+            fprintf(out, "assertbad%d:\n", id);
+            fprintf(out, "  call void @ondra_trap(ptr @.trap_assert, i32 %d)\n", nd->line);
+            fprintf(out, "  unreachable\nassertok%d:\n", id);
             break;
         }
         case ND_EXPR:
@@ -1400,6 +1537,25 @@ static void emit_checked_math(void) {
             i ? "srem" : "sdiv");
 }
 
+/* `ondrac test`: main(argc) runs test number argc - 1, so each test gets a
+   fresh process and a failing one cannot hide the rest. */
+static void emit_test_main(void) {
+    fprintf(out, "define i32 @main(i32 %%argc, ptr %%argv) {\nentry:\n"
+                 "  switch i32 %%argc, label %%done [\n");
+    int n = 0;
+    for (int i = 0; i < nfninfos; i++)
+        if (fninfos[i].fn->is_test) { fprintf(out, "    i32 %d, label %%t%d\n", n + 1, n); n++; }
+    fprintf(out, "  ]\n");
+    n = 0;
+    for (int i = 0; i < nfninfos; i++)
+        if (fninfos[i].fn->is_test) {
+            fprintf(out, "t%d:\n  call void @ondra_%s()\n  br label %%done\n",
+                    n, fninfos[i].fn->name);
+            n++;
+        }
+    fprintf(out, "done:\n  ret i32 0\n}\n");
+}
+
 static void emit_program(Node *program, FILE *dest) {
     out = dest;
     collect_strings(program);
@@ -1431,6 +1587,7 @@ static void emit_program(Node *program, FILE *dest) {
     emit_message("trap_fmt", "%s:%d: error: %s\n");
     emit_message("trap_overflow", "integer overflow");
     emit_message("trap_div", "division by zero");
+    emit_message("trap_assert", "assertion failed");
     emit_message("source_name", source_name);
     fprintf(out, "\n");
     emit_checked_math();
@@ -1462,8 +1619,12 @@ static void emit_program(Node *program, FILE *dest) {
         "  %%ignored = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %%buf, i64 %%size, ptr @.fmt_is, i64 %%a, ptr %%b)\n"
         "  ret ptr %%buf\n"
         "}\n\n");
-    for (int i = 0; i < nfninfos; i++)
-        emit_fn(&fninfos[i]);
+    for (int i = 0; i < nfninfos; i++) {
+        bool is_main = strcmp(fninfos[i].fn->name, "main") == 0;
+        if (test_mode ? !is_main : !fninfos[i].fn->is_test)
+            emit_fn(&fninfos[i]);
+    }
+    if (test_mode) emit_test_main();
 }
 
 /* ------------------------------------------------------------------ CLI */
@@ -1506,9 +1667,27 @@ static void usage(void) {
         "usage:\n"
         "  ondrac build <file.ondra> [-o <output>] [--emit-llvm <file.ll>]\n"
         "  ondrac check <file.ondra>\n"
+        "  ondrac test <file.ondra>\n"
         "  ondrac emit-llvm <file.ondra> [-o <file.ll>]\n"
         "  ondrac --version\n",
         ONDRA_VERSION);
+}
+
+/* Runs each test block in its own process. Returns the exit code. */
+static int run_tests(const char *exe) {
+    char *cmd = shell_quote(exe);
+    int run = 0, failed = 0;
+    for (int i = 0; i < nfninfos; i++) {
+        if (!fninfos[i].fn->is_test) continue;
+        fflush(NULL);
+        bool ok = system(cmd) == 0;
+        printf("%s %s\n", ok ? "ok  " : "FAIL", fninfos[i].fn->str);
+        run++;
+        failed += !ok;
+        cmd = xasprintf("%s x", cmd);
+    }
+    printf("%d passed, %d failed\n", run - failed, failed);
+    return failed ? 1 : 0;
 }
 
 int main(int argc, char **argv) {
@@ -1536,8 +1715,9 @@ int main(int argc, char **argv) {
     bool is_build = strcmp(command, "build") == 0;
     bool is_check = strcmp(command, "check") == 0;
     bool is_emit = strcmp(command, "emit-llvm") == 0;
+    test_mode = strcmp(command, "test") == 0;
     source_name = input;
-    if (!is_build && !is_check && !is_emit) {
+    if (!is_build && !is_check && !is_emit && !test_mode) {
         usage();
         return 1;
     }
@@ -1550,6 +1730,7 @@ int main(int argc, char **argv) {
     if (is_check) {
         for (int i = 0; i < nfninfos; i++) {
             Node *fn = fninfos[i].fn;
+            if (fn->is_test) continue;
             printf("%s(): profile=%s%s%s\n", fn->name, profile_name(fn->profile),
                    fn->cap_io ? " caps=io" : fninfos[i].does_io ? " caps=io (inferred)" : "",
                    fn->no_alloc ? " no_alloc" : "");
@@ -1569,7 +1750,12 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    /* build: emit LLVM IR, then clang -O2 to a native executable */
+    /* build/test: emit LLVM IR, then clang -O2 to a native executable */
+    char test_dir[] = "/tmp/ondratestXXXXXX";
+    if (test_mode) {
+        if (!mkdtemp(test_dir)) die("cannot create a temporary folder");
+        output = xasprintf("%s/tests", test_dir);
+    }
     if (!output) {
         const char *base = strrchr(input, '/');
         base = base ? base + 1 : input;
@@ -1607,6 +1793,13 @@ int main(int argc, char **argv) {
                           shell_quote(output));
     int rc = system(cmd);
     if (!keep_ir) unlink(ir_path);
+    if (test_mode) {
+        int code = rc == 0 ? run_tests(output) : 1;
+        unlink(output);
+        rmdir(test_dir);
+        if (rc != 0) die("clang failed to build the tests");
+        return code;
+    }
     if (rc != 0) die("clang failed to build %s", output);
     printf("built %s\n", output);
     return 0;

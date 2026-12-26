@@ -94,6 +94,7 @@ fn f(n: int) -> str { return b(n) }
 fn main() { print(f(1)) }
 ' "which allocates"
 
+expect_check_error "break outside a loop" 'fn main() { break }' "only works inside a loop"
 expect_check_error "int literal too large" \
   'fn main() { print(9223372036854775808) }' "does not fit"
 expect_check_error "missing return on one path" '
@@ -134,4 +135,28 @@ fn main() {
 a
 b
 both"
+expect_run "for, break, continue" '
+fn main() {
+  let total = 0
+  for i in range(10) {
+    if i % 2 == 0 { continue }
+    if i > 7 { break }
+    for j in range(i, i + 2) { total += j }
+    i = 100
+  }
+  print(total)
+  for i in range(5, 5) { print("never") }
+}' "36"
+
+printf '%s\n' 'fn double(n: int) -> int { return n * 2 }
+test "doubles" { assert double(4) == 8 }
+test "is wrong" { assert double(4) == 9 }
+test "still runs" { for i in range(5) { assert double(i) == i + i } }
+fn main() { print(double(1)) }' > "$TMP/t.ondra"
+if ./ondrac test "$TMP/t.ondra" > "$TMP/out" 2>&1; then fail "failing test must fail the run"; fi
+grep -q "ok   doubles" "$TMP/out" && grep -q "FAIL is wrong" "$TMP/out" \
+  && grep -q "ok   still runs" "$TMP/out" && grep -q "t.ondra:3: error: assertion failed" "$TMP/out" \
+  && grep -q "2 passed, 1 failed" "$TMP/out" || fail "test blocks: $(cat "$TMP/out")"
+echo "ok: test blocks"
+
 echo "all tests passed"
