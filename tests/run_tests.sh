@@ -193,7 +193,17 @@ echo "ok: user names never clash with the runtime"
 for src in examples/*.ondra; do
   ./ondrac test "$src" >/dev/null 2>&1 || fail "tests in $src"
 done
-echo "ok: tests in examples"
+./ondrac test games/hollow/hollow.ondra > "$TMP/out" 2>&1 || fail "hollow: $(cat "$TMP/out")"
+echo "ok: tests in examples and games"
+
+echo '@export fn mul(a: int, b: int) -> int { return a * b }' > "$TMP/mul.ondra"
+if command -v node >/dev/null 2>&1 && ./ondrac build "$TMP/mul.ondra" --target wasm -o "$TMP/mul.wasm" >/dev/null 2>&1; then
+  ./ondrac build tests/memory.ondra --target wasm -o "$TMP/memory.wasm" >/dev/null
+  node tests/web.mjs "$TMP/memory.wasm" "$TMP/mul.wasm" >/dev/null || fail "browser build"
+  echo "ok: browser build matches the native one"
+else
+  echo "skipped: browser build (needs node and wasm-ld)"
+fi
 
 [ "$(./ondrac run examples/hello.ondra | head -1)" = "Hello from Ondra" ] || fail "ondrac run"
 echo "ok: ondrac run"

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hollow: a game written in Ondra</title>
+<meta name="description" content="Fly through the hollow of the ring. Every pixel and every sound is computed by a small program written in Ondra.">
+<meta property="og:title" content="Hollow: a game written in Ondra">
+<meta property="og:description" content="Fly through the hollow of the ring. Every pixel and every sound is computed by a small program written in Ondra.">
+<meta property="og:image" content="https://developersglobal.got-a.page/ondra/play/hollow.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#100920">
+<link rel="icon" href="../icon.svg" type="image/svg+xml">
+<style>
+@font-face { font-family: "Ondra Ring"; src: url(../OndraRing.woff2) format("woff2"); font-display: swap; }
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; overflow: hidden; background: #100920; color: #fff7e0; font: 1.0625rem/1.5 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.playing canvas { cursor: none; }
+.big { font-family: "Ondra Ring", "Avenir Next", sans-serif; font-weight: 400; text-transform: lowercase; line-height: 1; }
+.hud { position: fixed; inset: max(1.1rem, env(safe-area-inset-top)) 1.4rem auto; display: flex; justify-content: space-between; align-items: flex-start; pointer-events: none; text-shadow: 0 0 .6em #100920, 0 0 .2em #100920; }
+#score { font-size: 3.2rem; }
+#streak { min-height: 1.5em; }
+#stage { font-size: 1.8rem; text-align: right; }
+.menu { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; gap: 1.1rem; padding: 1.5rem; background: radial-gradient(#100920d9, #10092073); }
+.playing .menu { visibility: hidden; }
+h1 { font-size: clamp(4rem, 17vw, 9rem); color: #ffb81c; letter-spacing: -.02em; }
+.menu p { max-width: 27rem; }
+button { font: inherit; font-weight: 700; color: #1d1238; background: #ffb81c; border: 0; border-radius: .7rem; padding: .8rem 2.2rem; min-height: 3rem; cursor: pointer; }
+button:hover { background: #fff7e0; }
+button:focus-visible, a:focus-visible { outline: 3px solid #fff7e0; outline-offset: 3px; }
+.small { font-size: .9375rem; color: #d9cfee; }
+a { color: inherit; text-underline-offset: .2em; }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="Game view"></canvas>
+<div class="hud"><div><div class="big" id="score">0</div><div id="streak"></div></div><div class="big" id="stage"></div></div>
+<main class="menu">
+  <h1 class="big" id="title">hollow</h1>
+  <p id="line">Fly through the hole in every ring. Go through the middle to build a streak.</p>
+  <button id="go" disabled>Loading</button>
+  <p class="small">Mouse, finger or arrow keys. Press M to mute.</p>
+  <p class="small"><span id="size"></span> It computes every pixel and sound. <a href="../">What is Ondra?</a> <a href="https://github.com/DevelopersGlobal/ondra/blob/main/games/hollow/hollow.ondra">Read the code</a>.</p>
+</main>
+<script type="module">
+import { loadOndra } from "./ondra.js";
+const $ = id => document.getElementById(id);
+const SCORE = 7, STREAK = 9, MODE = 10, SHAKE = 11, FLASH = 15, STATE = 0; // slots in the game's state list
+const STAGES = ["script", "app", "system"];
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const canvas = $("view"), pen = canvas.getContext("2d", { alpha: false });
+let game, world, image, target = [0, 0], keys = new Set(), playing = false, muted = false, audio;
+let best = 0;
+try { best = Number(localStorage.hollowBest) || 0; } catch {}
+
+function fit() {
+  const shape = innerWidth / innerHeight;
+  const height = Math.round(Math.sqrt(230000 / shape)), width = Math.round(height * shape);
+  canvas.width = width;
+  canvas.height = height;
+  image = new ImageData(width, height);
+  world = game.call("create", width, height, Math.floor(Math.random() * 1e9) + 1);
+}
+function show() {
+  game.call("draw", world);
+  const from = game.low32(game.call("picture", world)), to = new Uint32Array(image.data.buffer);
+  for (let i = 0; i < to.length; i++) to[i] = from[2 * i];
+  pen.putImageData(image, 0, 0);
+}
+const look = slot => game.call("look", world, slot);
+
+function start() {
+  if (!audio) {
+    audio = new AudioContext();
+    audio.at = 0;
+    audio.block = game.call("silence", 1470);
+  }
+  audio.resume();
+  game.call("restart", world);
+  target = [0, 0];
+  playing = true;
+  document.body.classList.add("playing");
+}
+function finish() {
+  playing = false;
+  const score = look(SCORE), record = score > best;
+  if (record) { best = score; try { localStorage.hollowBest = best; } catch {} }
+  setTimeout(() => {
+    document.body.classList.remove("playing");
+    $("title").textContent = score;
+    $("line").textContent = record ? "Your best run so far." : `Your best is ${best}.`;
+    $("go").textContent = "Fly again";
+    $("go").focus();
+  }, 1100);
+}
+
+// Sound is computed a little ahead of time, in 1/15 second blocks.
+function sing() {
+  if (!audio || audio.state !== "running") return;
+  audio.at = Math.max(audio.at, audio.currentTime + .03);
+  while (audio.at < audio.currentTime + .16) {
+    game.call("sound", world, audio.block);
+    const samples = game.low32(audio.block), buffer = audio.createBuffer(1, samples.length / 2, 22050);
+    const out = buffer.getChannelData(0);
+    for (let i = 0; i < out.length; i++) out[i] = muted ? 0 : (samples[2 * i] | 0) / 46000;
+    const source = audio.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audio.destination);
+    source.start(audio.at);
+    audio.at += buffer.duration;
+  }
+}
+
+let last = 0, owed = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  owed = Math.min(owed + now - last, 100);
+  last = now;
+  if (owed < 1000 / 60 - 1) return;
+  while (owed >= 1000 / 60 - 1) {
+    owed -= 1000 / 60;
+    if (keys.size) {
+      const push = (a, b) => (keys.has(b) ? 45 : 0) - (keys.has(a) ? 45 : 0);
+      target = [target[0] + push("ArrowLeft", "ArrowRight"), target[1] + push("ArrowUp", "ArrowDown")]
+        .map(v => Math.max(-820, Math.min(820, v)));
+    }
+    game.call("step", world, Math.round(target[0]), Math.round(target[1]));
+    if (calm) { const s = game.ints(game.item(world, STATE)); s[SHAKE] = 0n; s[FLASH] = 0n; }
+    if (playing && look(MODE) === 2) finish();
+  }
+  show();
+  sing();
+  const streak = look(STREAK);
+  $("score").textContent = look(SCORE);
+  $("streak").textContent = streak > 1 ? `Streak ${streak}` : "";
+  $("stage").textContent = STAGES[game.call("stage", world)];
+}
+
+function point(e) {
+  const reach = Math.min(innerWidth, innerHeight) * .42;
+  target = [(e.clientX - innerWidth / 2) / reach * 820, (e.clientY - innerHeight / 2) / reach * 820]
+    .map(v => Math.max(-820, Math.min(820, v)));
+}
+addEventListener("pointermove", point);
+addEventListener("pointerdown", e => { if (playing) point(e); });
+addEventListener("keydown", e => {
+  if (e.key.startsWith("Arrow")) { keys.add(e.key); e.preventDefault(); }
+  if (e.key.toLowerCase() === "m") muted = !muted;
+});
+addEventListener("keyup", e => keys.delete(e.key));
+addEventListener("blur", () => keys.clear());
+addEventListener("resize", () => { if (game && !playing) fit(); });
+document.addEventListener("visibilitychange", () => { document.hidden ? audio?.suspend() : audio?.resume(); });
+$("go").addEventListener("click", start);
+
+try {
+  const bytes = await (await fetch("hollow.wasm")).arrayBuffer();
+  $("size").textContent = `The Ondra program is ${Math.round(bytes.byteLength / 1024)} KB.`;
+  game = await loadOndra(bytes);
+  fit();
+  $("go").disabled = false;
+  $("go").textContent = "Fly";
+  window.hollow = { game, get world() { return world; }, aim: (x, y) => { target = [x, y]; } };
+  requestAnimationFrame(t => { last = t; frame(t); });
+} catch (e) {
+  $("line").textContent = "The game could not start: " + e.message;
+  $("go").textContent = "Not available";
+}
+</script>
+</body>
+</html>

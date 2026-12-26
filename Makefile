@@ -15,6 +15,11 @@ examples: ondrac
 	./fib
 	./sum_to
 
+# The browser game: games/hollow -> docs/play
+game: ondrac
+	./ondrac build games/hollow/hollow.ondra --target wasm -o docs/play/hollow.wasm
+	cp web/ondra.js docs/play/ondra.js
+
 PREFIX ?= $(HOME)/.local
 
 # Puts ondrac on your PATH: make install (or make install PREFIX=/usr/local)
@@ -28,4 +33,4 @@ install: ondrac
 clean:
 	rm -f ondrac hello fib sum_to *.ll
 
-.PHONY: test examples install clean
+.PHONY: test examples game install clean

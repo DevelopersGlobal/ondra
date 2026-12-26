@@ -68,17 +68,20 @@ caption { text-align: left; font-weight: 600; padding-bottom: .75rem; }
 .races th { font-weight: 400; text-align: left; width: 4.6rem; padding: .3rem 0; }
 .races td { padding: .3rem 0; font-variant-numeric: tabular-nums; }
 .bar { display: flex; align-items: center; gap: .6rem; }
-.bar::before { content: ""; width: calc(var(--v) * 70%); height: 1.1rem; border: 2px solid var(--ink); border-radius: 0 .55rem .55rem 0; }
+.bar::before { content: ""; width: calc(var(--v) * 70%); height: 1.1rem; border: 2px solid var(--sun); border-radius: 0 .55rem .55rem 0; }
 .us { font-weight: 700; }
-.us .bar::before { background: var(--ink); }
+.us .bar::before { background: var(--sun); }
 
 .can { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 2.25rem 4rem; margin-top: 2.75rem; }
-.can h3 { font-size: 1.125rem; color: var(--sun); margin-bottom: .3rem; }
-.can p { color: #ece7f8; }
-.not { margin-top: 3.5rem; border-left: 4px solid var(--sun); padding-left: 1.25rem; max-width: 44rem; }
+.can h3 { font-size: 1.125rem; margin-bottom: .3rem; }
+.not { margin-top: 3.5rem; border-left: 4px solid; padding-left: 1.25rem; max-width: 44rem; }
 ol { padding: 0; list-style: none; margin-top: 2.5rem; display: grid; gap: 1.5rem; max-width: 46rem; }
-ol pre { background: var(--ink); color: #fff; border-radius: .6rem; margin-top: .5rem; }
-footer { padding-block: 3rem; }
+ol pre { background: var(--lift); color: #fff; border-radius: .6rem; margin-top: .5rem; }
+footer { padding-block: 3rem; border-top: 2px solid var(--lift); }
+.game { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 2.5rem 4rem; align-items: center; }
+.game img { width: 100%; height: auto; display: block; border-radius: .8rem; }
+.go { background: var(--ink); color: var(--sun); font-weight: 700; text-decoration: none; padding: .8rem 1.8rem; border-radius: .6rem; }
+.go:hover { background: var(--lift); }
 footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: baseline; }
 footer .word { font-size: 2.5rem; color: var(--sun); margin-right: auto; }
 @media (max-width: 46rem) {
@@ -94,6 +97,7 @@ footer .word { font-size: 2.5rem; color: var(--sun); margin-right: auto; }
 <body>
 <nav aria-label="Main">
   <a class="word" href="#top">ondra</a>
+  <a href="play/">Play</a>
   <a href="https://github.com/DevelopersGlobal/ondra/blob/main/GUIDE.md">Guide</a>
   <a href="https://github.com/DevelopersGlobal/ondra">GitHub</a>
 </nav>
@@ -135,6 +139,17 @@ cd ondra &amp;&amp; make install</code>
 </section>
 
 <section>
+  <div class="wrap game">
+    <div>
+      <h2>a game in 45 kilobytes</h2>
+      <p class="lede">Hollow is a 3D flying game. One Ondra program computes every pixel, every note of the music and all the rules, then runs in your browser.</p>
+      <p class="install"><a class="go" href="play/">Play Hollow</a></p>
+    </div>
+    <a href="play/"><img src="play/hollow.png" width="960" height="540" alt="A pale ball flying through a tunnel of orange rings" loading="lazy"></a>
+  </div>
+</section>
+
+<section class="ink">
   <div class="wrap">
     <h2>in the same league as c and rust</h2>
     <p class="lede">Ondra compiles through LLVM, the same engine behind Rust and Swift. It also checks every list position, overflow and division while your program runs.</p>
@@ -165,7 +180,7 @@ cd ondra &amp;&amp; make install</code>
   </div>
 </section>
 
-<section class="ink">
+<section>
   <div class="wrap">
     <h2>small on purpose</h2>
     <div class="can">
@@ -174,11 +189,11 @@ cd ondra &amp;&amp; make install</code>
       <div><h3>Mistakes stop, with a line number</h3><p>A bad list position or an overflow ends the program and names the line, instead of carrying on with a wrong answer.</p></div>
       <div><h3>Tests live beside the code</h3><p>Write a test block under a function and run <code>ondrac test</code>. Each one runs on its own.</p></div>
     </div>
-    <p class="not">Not there yet: records, reading files, networking, modules and WebAssembly. Records come next.</p>
+    <p class="not">Not there yet: records, reading files, networking, modules and decimals. Records come next.</p>
   </div>
 </section>
 
-<section>
+<section class="ink">
   <div class="wrap">
     <h2>say hello</h2>
     <ol>

@@ -46,7 +46,7 @@ running Ondra programs.
 | Declared effects | `@cap(io)`, checked and inferred through every call | `@cap(db.read)`, `@cap(network)`, fakes for tests |
 | No garbage collector | Reference counting with inferred borrowing, `@no_alloc` checked | Fewer counts through ownership; arenas |
 | LLVM backend, fast | clang -O2 native executables | ThinLTO, SIMD, benchmark suite with honest losses |
-| WebAssembly | Not yet | `--target wasm` via clang, browser + server |
+| WebAssembly | `--target wasm` with `@export`, run by `web/ondra.js` | Smaller output, server use |
 | Verification (model checking) | Not yet | `verify` specs for state machines |
 | Property tests | `test` blocks with `assert`, fixed inputs | Random inputs + shrinking |
 | Refinement types | Not yet | `type Month = int where 1 <= self && self <= 12` |
@@ -84,7 +84,7 @@ What sets Ondra apart (the "suit all" part):
    complete today because no value can contain itself; records that refer
    to their own type would break that and need a decision first.
    This unlocks the reference interpreter's features natively.
-2. **WebAssembly target**: `ondrac build --target wasm`, run in browser.
+2. **WebAssembly target**: done. `games/hollow` uses it.
 3. **Modules + standard library**: files, JSON, HTTP — all behind
    capabilities. Package manager after that.
 4. **Formatter + better errors**: `ondra fmt`, unknown-name and

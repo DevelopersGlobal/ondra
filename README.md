@@ -10,6 +10,7 @@ Starts easy like a script, gets strict when you ask, compiles to a fast native p
 
 <p align="center">
   <a href="https://developersglobal.got-a.page/ondra/">Website</a> ·
+  <a href="https://developersglobal.got-a.page/ondra/play/">Play a game made with it</a> ·
   <a href="GUIDE.md">Learn it in 10 minutes</a> ·
   <a href="examples">Examples</a> ·
   <a href="DESIGN.md">Design and roadmap</a>
@@ -78,6 +79,20 @@ bad list positions end the program instead of giving a wrong answer.
 
 **No garbage collector.** Text and lists are freed as soon as nothing uses them.
 
+## In the browser
+
+<a href="https://developersglobal.got-a.page/ondra/play/"><img src="docs/play/hollow.png" alt="Hollow: a pale ball flying through a tunnel of orange rings" width="480"></a>
+
+[Hollow](games/hollow/hollow.ondra) is a 3D game in one Ondra file: the
+drawing, the music, the rules and its tests. It builds to 45 KB of WebAssembly.
+
+```bash
+ondrac build games/hollow/hollow.ondra --target wasm -o hollow.wasm
+```
+
+Mark functions with `@export` to call them from a page, and load the file with
+[web/ondra.js](web/ondra.js). On a Mac this needs `brew install lld`.
+
 ## Speed
 
 | Seconds, lower is better | Ondra | C | Rust | Go | Node.js | Python |
@@ -97,6 +112,7 @@ languages; run them on your own machine with `python3 bench/run.py`.
 |---|---|
 | `ondrac run file.ondra` | Build and run |
 | `ondrac build file.ondra -o app` | Make a standalone program |
+| `ondrac build file.ondra --target wasm` | Make a WebAssembly file for the browser |
 | `ondrac test file.ondra` | Run `test` blocks, each in its own process |
 | `ondrac check file.ondra` | Find mistakes and list what each function does |
 | `ondrac emit-llvm file.ondra` | Show the LLVM code |
@@ -109,7 +125,7 @@ Works: `int`, `str`, `bool`, `list[...]` (nested too), functions, recursion,
 
 Not yet:
 
-- Records (next), modules, files, networking, decimals, WebAssembly
+- Records (next), modules, files, networking, decimals
 - Removing list items, or reading single characters of a `str`
 - Lists are shared when assigned or passed, not copied
 - `/` and `%` round toward zero, as in C; the reference interpreter follows
@@ -128,6 +144,8 @@ check that new features behave as designed.
 ```
 GUIDE.md      beginner guide; its examples run as part of make test
 examples/     small programs to read and change
+games/        Hollow, the browser game (make game)
+web/          loader that runs Ondra programs in a page
 tests/        compiler tests, including memory checks
 bench/        the speed comparison above
 brand/        logo and the Ondra Ring typeface, drawn by brand/build.py

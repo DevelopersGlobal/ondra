@@ -1,0 +1,657 @@
+// Hollow: fly through the hollow of the Ondra ring.
+//
+// Every pixel and every sound sample is computed here, in whole numbers. The
+// web page only passes in where you point, and shows what comes back.
+//   make game                                  build it for the browser
+//   ./ondrac test games/hollow/hollow.ondra    run the tests at the bottom
+//
+// Distances are in units where a ring is 1000 wide from centre to edge.
+// Angles go from 0 to 1023. Brightness ("tone") goes from 0 to 1023 and turns
+// into colour at the very end, which keeps the whole picture in one palette.
+
+// ---- the world: one list per kind of thing
+
+fn STATE() -> int { return 0 }
+fn SINE() -> int { return 1 }
+fn DIRX() -> int { return 2 }
+fn DIRY() -> int { return 3 }
+fn SKY() -> int { return 4 }
+fn TONE() -> int { return 5 }
+fn PIXELS() -> int { return 6 }
+fn PALETTE() -> int { return 7 }
+fn RINGS() -> int { return 8 }
+fn DUST() -> int { return 9 }
+fn SPARKS() -> int { return 10 }
+fn AUDIO() -> int { return 11 }
+
+// slots in STATE
+fn WIDTH() -> int { return 0 }
+fn HEIGHT() -> int { return 1 }
+fn FOCAL() -> int { return 2 }
+fn BALLX() -> int { return 3 }
+fn BALLY() -> int { return 4 }
+fn CAMX() -> int { return 5 }
+fn CAMY() -> int { return 6 }
+fn SCORE() -> int { return 7 }
+fn PASSED() -> int { return 8 }
+fn STREAK() -> int { return 9 }
+fn MODE() -> int { return 10 }      // 0 waiting, 1 playing, 2 crashed
+fn SHAKE() -> int { return 11 }
+fn RANDOM() -> int { return 12 }
+fn TICK() -> int { return 13 }
+fn NEXT_SPARK() -> int { return 14 }
+fn FLASH() -> int { return 15 }
+fn CHIME() -> int { return 16 }     // counts rings passed, so the music can react
+fn BOOM() -> int { return 17 }      // counts crashes
+
+// each ring uses 6 slots: distance, angle, spin, hole size, passed, glow
+fn RING_COUNT() -> int { return 6 }
+fn RING_GAP() -> int { return 3000 }
+fn RING_DEPTH() -> int { return 300 }
+fn BALL_Z() -> int { return 1100 }
+fn BALL_SIZE() -> int { return 92 }
+fn DUST_COUNT() -> int { return 150 }
+fn SPARK_COUNT() -> int { return 90 }
+
+fn min(a: int, b: int) -> int { if a < b { return a } else { return b } }
+fn max(a: int, b: int) -> int { if a > b { return a } else { return b } }
+fn clamp(v: int, lo: int, hi: int) -> int { return max(lo, min(v, hi)) }
+
+fn random(s: list[int], limit: int) -> int {
+  s[12] = (s[12] * 1103515245 + 12345) % 2147483648
+  return s[12] / 1024 % limit
+}
+
+fn filled(n: int, value: int) -> list[int] {
+  let out: list[int] = []
+  for i in range(n) { push(out, value) }
+  return out
+}
+
+fn sine_table() -> list[int] {
+  let out: list[int] = []
+  for a in range(1024) {
+    let half = a % 512
+    let p = half * (512 - half)
+    let v = 16384 * p / (1310720 - 4 * p)
+    if a >= 512 { v = -v }
+    push(out, v)
+  }
+  return out
+}
+fn sin(table: list[int], a: int) -> int { return table[(a % 1024 + 1024) % 1024] }
+fn cos(table: list[int], a: int) -> int { return sin(table, a + 256) }
+
+fn blend(a: int, b: int, at: int, span: int) -> int { return a + (b - a) * at / span }
+
+// Ink, plum, ember, sun, cream.
+fn palette() -> list[int] {
+  let stops = [0, 260, 540, 800, 1023]
+  let red = [16, 58, 214, 255, 255]
+  let green = [9, 27, 92, 184, 247]
+  let blue = [32, 82, 38, 28, 224]
+  let out: list[int] = []
+  for tone in range(1024) {
+    let k = 0
+    while k < 3 && tone > stops[k + 1] { k += 1 }
+    let at = tone - stops[k]
+    let span = stops[k + 1] - stops[k]
+    let r = blend(red[k], red[k + 1], at, span)
+    let g = blend(green[k], green[k + 1], at, span)
+    let b = blend(blue[k], blue[k + 1], at, span)
+    push(out, r + g * 256 + b * 65536 + 4278190080)
+  }
+  return out
+}
+
+@export
+fn create(width: int, height: int, seed: int) -> list[list[int]] {
+  let s = filled(24, 0)
+  s[WIDTH()] = width
+  s[HEIGHT()] = height
+  s[FOCAL()] = max(width * 60 / 100, height)
+  s[RANDOM()] = seed
+
+  let dirx: list[int] = []
+  for x in range(width) { push(dirx, (2 * x - width + 1) * 2048 / s[FOCAL()]) }
+  let diry: list[int] = []
+  for y in range(height) { push(diry, (2 * y - height + 1) * 2048 / s[FOCAL()]) }
+
+  let sky: list[int] = []
+  for y in range(height) {
+    for x in range(width) {
+      let d = dirx[x] * dirx[x] + diry[y] * diry[y]
+      push(sky, 30 + 170 * 3000000 / (3000000 + d * 3))
+    }
+  }
+
+  let dust: list[int] = []
+  for i in range(DUST_COUNT()) {
+    push(dust, random(s, 8000) - 4000)
+    push(dust, random(s, 6000) - 3000)
+    push(dust, 300 + random(s, 15000))
+  }
+
+  let world = [s, sine_table(), dirx, diry, sky, filled(width * height, 0),
+    filled(width * height, 0), palette(), filled(RING_COUNT() * 6, 0), dust,
+    filled(SPARK_COUNT() * 7, 0), filled(16, 0)]
+  restart(world)
+  s[MODE()] = 0
+  return world
+}
+
+// ---- rules
+
+@export
+fn stage(world: list[list[int]]) -> int {
+  let n = world[STATE()][PASSED()]
+  if n < 10 { return 0 }
+  if n < 25 { return 1 }
+  return 2
+}
+
+fn hole_size(number: int) -> int {
+  if number < 10 { return 640 - number * 8 }
+  if number < 25 { return 530 - (number - 10) * 5 }
+  return max(330, 430 - (number - 25) * 3)
+}
+
+fn place_ring(world: list[list[int]], slot: int, z: int, number: int) -> none {
+  let s = world[STATE()]
+  let r = world[RINGS()]
+  let at = slot * 6
+  let spin = 0
+  if number >= 10 { spin = 2 + random(s, 3) }
+  if number >= 25 { spin = 4 + random(s, 4) }
+  if random(s, 2) == 0 { spin = -spin }
+  r[at] = z
+  r[at + 1] = random(s, 1024)
+  r[at + 2] = spin
+  r[at + 3] = hole_size(number)
+  r[at + 4] = 0
+  r[at + 5] = 0
+}
+
+@export
+fn restart(world: list[list[int]]) -> none {
+  let s = world[STATE()]
+  for i in range(BALLX(), CAMY() + 1) { s[i] = 0 }
+  s[SCORE()] = 0
+  s[PASSED()] = 0
+  s[STREAK()] = 0
+  s[SHAKE()] = 0
+  s[MODE()] = 1
+  for i in range(RING_COUNT()) { place_ring(world, i, 5200 + i * RING_GAP(), i) }
+  let sparks = world[SPARKS()]
+  for i in range(len(sparks)) { sparks[i] = 0 }
+}
+
+fn speed(passed: int) -> int { return min(48 + passed, 98) }
+
+// Where the hole's centre is, across (axis 0) or down (axis 1).
+@export
+fn hole(world: list[list[int]], slot: int, axis: int) -> int {
+  let r = world[RINGS()]
+  let a = r[slot * 6 + 1]
+  let away = (1000 - r[slot * 6 + 3]) * 78 / 100
+  if axis == 0 { return away * cos(world[SINE()], a) / 1024 }
+  return away * sin(world[SINE()], a) / 1024
+}
+
+fn spark(world: list[list[int]], x: int, y: int, z: int, vx: int, vy: int, vz: int, life: int) -> none {
+  let s = world[STATE()]
+  let p = world[SPARKS()]
+  let at = s[NEXT_SPARK()] * 7
+  p[at] = x
+  p[at + 1] = y
+  p[at + 2] = z
+  p[at + 3] = vx
+  p[at + 4] = vy
+  p[at + 5] = vz
+  p[at + 6] = life
+  s[NEXT_SPARK()] = (s[NEXT_SPARK()] + 1) % SPARK_COUNT()
+}
+
+fn burst(world: list[list[int]], count: int, force: int) -> none {
+  let s = world[STATE()]
+  for i in range(count) {
+    let a = random(s, 1024)
+    let f = force / 3 + random(s, force)
+    spark(world, s[BALLX()], s[BALLY()], BALL_Z(), cos(world[SINE()], a) * f / 1024,
+      sin(world[SINE()], a) * f / 1024, random(s, 30) - 22, 40 + random(s, 40))
+  }
+}
+
+fn meet_ring(world: list[list[int]], slot: int) -> none {
+  let s = world[STATE()]
+  let r = world[RINGS()]
+  let dx = s[BALLX()] - hole(world, slot, 0)
+  let dy = s[BALLY()] - hole(world, slot, 1)
+  let size = r[slot * 6 + 3]
+  let room = size - BALL_SIZE() * 7 / 10    // forgiving by a hair
+  let off = dx * dx + dy * dy
+  r[slot * 6 + 4] = 1
+  if off > room * room {
+    s[MODE()] = 2
+    s[SHAKE()] = 60
+    s[FLASH()] = 700
+    s[BOOM()] += 1
+    burst(world, 70, 46)
+    return
+  }
+  s[PASSED()] += 1
+  s[CHIME()] += 1
+  if off < size * size / 9 {
+    s[STREAK()] = min(s[STREAK()] + 1, 9)
+    s[FLASH()] = 150
+    burst(world, 10, 20)
+  } else {
+    s[STREAK()] = 0
+  }
+  s[SCORE()] += 1 + s[STREAK()]
+  r[slot * 6 + 5] = 170
+}
+
+// One sixtieth of a second. The target is where the player points.
+@export
+fn step(world: list[list[int]], targetx: int, targety: int) -> none {
+  let s = world[STATE()]
+  let r = world[RINGS()]
+  s[TICK()] += 1
+  let pace = speed(s[PASSED()])
+  if s[MODE()] == 0 { pace = 30 }
+  if s[MODE()] == 2 { pace = 7 }
+
+  if s[MODE()] == 0 {
+    s[BALLX()] = 260 * sin(world[SINE()], s[TICK()] * 5) / 1024
+    s[BALLY()] = 160 * sin(world[SINE()], s[TICK()] * 8) / 1024
+  }
+  if s[MODE()] == 1 {
+    s[BALLX()] += (clamp(targetx, -820, 820) - s[BALLX()]) * 10 / 58
+    s[BALLY()] += (clamp(targety, -820, 820) - s[BALLY()]) * 10 / 58
+    spark(world, s[BALLX()] + random(s, 50) - 25, s[BALLY()] + random(s, 50) - 25,
+      BALL_Z() - 40, 0, 0, -pace / 2, 16)
+  }
+  s[CAMX()] += (s[BALLX()] * 72 / 100 - s[CAMX()]) / 4
+  s[CAMY()] += (s[BALLY()] * 72 / 100 - s[CAMY()]) / 4
+  s[SHAKE()] = s[SHAKE()] * 92 / 100
+  s[FLASH()] = s[FLASH()] * 86 / 100
+
+  for i in range(RING_COUNT()) {
+    let at = i * 6
+    let before = r[at]
+    r[at] -= pace
+    r[at + 1] = (r[at + 1] + r[at + 2] + 1024) % 1024
+    r[at + 5] = r[at + 5] * 90 / 100
+    let reached = before > BALL_Z() && r[at] <= BALL_Z()
+    if s[MODE()] == 1 && reached { meet_ring(world, i) }
+  }
+  if r[0] < 60 - RING_DEPTH() {
+    let last = RING_COUNT() - 1
+    for i in range(last * 6) { r[i] = r[i + 6] }
+    place_ring(world, last, r[last * 6 - 6] + RING_GAP(), s[PASSED()] + last - 1)
+  }
+
+  let dust = world[DUST()]
+  for i in range(DUST_COUNT()) {
+    dust[i * 3 + 2] -= pace
+    if dust[i * 3 + 2] < 120 { dust[i * 3 + 2] += 15000 }
+  }
+  let p = world[SPARKS()]
+  for i in range(SPARK_COUNT()) {
+    let at = i * 7
+    if p[at + 6] > 0 {
+      for k in range(3) { p[at + k] += p[at + 3 + k] }
+      p[at + 6] -= 1
+    }
+  }
+}
+
+// ---- drawing: far things first, near things over them
+
+// A soft round dot. Used for dust, sparks and the trail.
+fn draw_dot(world: list[list[int]], cx: int, cy: int, radius: int, light: int) -> none {
+  let width = world[STATE()][WIDTH()]
+  let height = world[STATE()][HEIGHT()]
+  let tone = world[TONE()]
+  let reach = radius / 16 + 1
+  let r2 = max(radius * radius, 100)
+  let px = cx / 16
+  let py = cy / 16
+  for y in range(max(py - reach, 0), min(py + reach + 1, height)) {
+    for x in range(max(px - reach, 0), min(px + reach + 1, width)) {
+      let dx = x * 16 + 8 - cx
+      let dy = y * 16 + 8 - cy
+      let d2 = dx * dx + dy * dy
+      if d2 < r2 {
+        let at = y * width + x
+        tone[at] = min(tone[at] + light * (r2 - d2) / r2, 1023)
+      }
+    }
+  }
+}
+
+fn draw_dust(world: list[list[int]], from: int, to: int) -> none {
+  let s = world[STATE()]
+  let dust = world[DUST()]
+  for i in range(DUST_COUNT()) {
+    let z = dust[i * 3 + 2]
+    if z >= from && z < to {
+      let light = clamp(760 - z / 20, 0, 760)
+      let radius = 15 * s[FOCAL()] * 16 / z
+      for trail in range(3) {
+        let far = z + trail * 50
+        let x = s[WIDTH()] * 8 + (dust[i * 3] - s[CAMX()]) * s[FOCAL()] * 16 / far
+        let y = s[HEIGHT()] * 8 + (dust[i * 3 + 1] - s[CAMY()]) * s[FOCAL()] * 16 / far
+        draw_dot(world, x, y, max(radius, 10), light / (trail + 1))
+      }
+    }
+  }
+}
+
+fn draw_ring(world: list[list[int]], slot: int) -> none {
+  let s = world[STATE()]
+  let r = world[RINGS()]
+  let z = r[slot * 6]
+  if z < 90 { return }
+  let fog = clamp(1024 - z / 16, 0, 1024)
+  if fog == 0 { return }
+
+  let width = s[WIDTH()]
+  let height = s[HEIGHT()]
+  let focal = s[FOCAL()]
+  let back = z + RING_DEPTH()
+  let camx = s[CAMX()] + (random(s, 21) - 10) * s[SHAKE()] / 10
+  let camy = s[CAMY()] + (random(s, 21) - 10) * s[SHAKE()] / 10
+  let holex = hole(world, slot, 0)
+  let holey = hole(world, slot, 1)
+  let size = r[slot * 6 + 3]
+  let size2 = size * size
+  let glow = r[slot * 6 + 5]
+  // These turn "distance squared past an edge" into 1/256ths of a pixel.
+  let sharp_out = 134217728 / max(1000 * z / focal, 1)
+  let sharp_in = 134217728 / max(size * z / focal, 1)
+
+  let left = clamp(width / 2 + (-1000 - camx) * focal / z - 1, 0, width)
+  let right = clamp(width / 2 + (1000 - camx) * focal / z + 2, 0, width)
+  let top = clamp(height / 2 + (-1000 - camy) * focal / z - 1, 0, height)
+  let bottom = clamp(height / 2 + (1000 - camy) * focal / z + 2, 0, height)
+  let tone = world[TONE()]
+  let dirx = world[DIRX()]
+  let diry = world[DIRY()]
+
+  for y in range(top, bottom) {
+    let hy = camy + diry[y] * z / 2048 / 2
+    let by = camy + diry[y] * back / 2048 / 2 - holey
+    let ey = hy - holey
+    for x in range(left, right) {
+      let hx = camx + dirx[x] * z / 4096
+      let outside = 1000000 - hx * hx - hy * hy
+      if outside > 0 {
+        let ex = hx - holex
+        let inside = ex * ex + ey * ey - size2
+        let at = y * width + x
+        let light = 0
+        let cover = 256
+
+        // The inner wall, seen through the hole.
+        if inside < size2 / 8 {
+          let bx = camx + dirx[x] * back / 4096 - holex
+          let deep = bx * bx + by * by - size2
+          if deep > 0 {
+            light = 470 - (bx * 5 + by * 6) * 200 / (size * 10) - glow / 4
+            cover = min(deep * sharp_in / 1048576, 256)
+          } else {
+            cover = 0
+          }
+        }
+        // The front face, with rounded edges lit from the upper left.
+        if inside > 0 {
+          let edge_out = outside / 2000
+          let edge_in = inside / (2 * size)
+          let face = 730 - (hx + hy) / 9
+          if edge_out < 80 { face -= (80 - edge_out) * (hx * 6 + hy * 7) / 3200 }
+          if edge_in < 80 { face += (80 - edge_in) * (ex * 6 + ey * 7) / (size * 4) }
+          let soft = min(inside * sharp_in / 1048576, 256)
+          light = (light * (256 - soft) + (face + glow) * soft) / 256
+          cover = max(cover, soft)
+          cover = min(cover, outside * sharp_out / 1048576)
+        }
+        if cover > 0 {
+          let near = 60 + (clamp(light, 60, 1023) - 60) * fog / 1024
+          tone[at] += (near - tone[at]) * cover / 256
+        }
+      }
+    }
+  }
+}
+
+fn draw_ball(world: list[list[int]]) -> none {
+  let s = world[STATE()]
+  let width = s[WIDTH()]
+  let focal = s[FOCAL()]
+  let radius = max(BALL_SIZE() * focal * 16 / BALL_Z(), 16)
+  let r2 = radius * radius
+  let cx = width * 8 + (s[BALLX()] - s[CAMX()]) * focal * 16 / BALL_Z()
+  let cy = s[HEIGHT()] * 8 + (s[BALLY()] - s[CAMY()]) * focal * 16 / BALL_Z()
+  let tone = world[TONE()]
+  let reach = radius / 16 + 2
+  for y in range(max(cy / 16 - reach, 0), min(cy / 16 + reach, s[HEIGHT()])) {
+    for x in range(max(cx / 16 - reach, 0), min(cx / 16 + reach, width)) {
+      let dx = x * 16 + 8 - cx
+      let dy = y * 16 + 8 - cy
+      let d2 = dx * dx + dy * dy
+      if d2 < r2 {
+        // Pale, darker away from the light, with a dark rim so it always stands
+        // out from the rings, and a hot spot.
+        let light = 960 - (dx * 5 + dy * 7) * 170 / (radius * 8) - 60 * d2 / r2
+        if d2 * 10 > r2 * 7 { light -= (d2 * 10 - r2 * 7) * 640 / (r2 * 3) }
+        let sx = dx + radius * 36 / 100
+        let sy = dy + radius * 42 / 100
+        let spot = r2 / 9 - sx * sx - sy * sy
+        if spot > 0 { light += 700 * spot / (r2 / 9) }
+        let cover = min((r2 - d2) * 8 / radius, 256)
+        let at = y * width + x
+        tone[at] += (clamp(light, 0, 1023) - tone[at]) * cover / 256
+      }
+    }
+  }
+}
+
+fn draw_sparks(world: list[list[int]]) -> none {
+  let s = world[STATE()]
+  let p = world[SPARKS()]
+  for i in range(SPARK_COUNT()) {
+    let at = i * 7
+    let z = p[at + 2]
+    let life = p[at + 6]
+    if life > 0 && z > 150 {
+      let x = s[WIDTH()] * 8 + (p[at] - s[CAMX()]) * s[FOCAL()] * 16 / z
+      let y = s[HEIGHT()] * 8 + (p[at + 1] - s[CAMY()]) * s[FOCAL()] * 16 / z
+      let radius = (10 + min(life, 40)) * s[FOCAL()] * 16 / z
+      if radius < 1600 { draw_dot(world, x, y, radius, min(life * 16, 420)) }
+    }
+  }
+}
+
+@export
+fn draw(world: list[list[int]]) -> none {
+  let s = world[STATE()]
+  let r = world[RINGS()]
+  let tone = world[TONE()]
+  let sky = world[SKY()]
+  let flash = s[FLASH()] / 2
+  for i in range(len(tone)) { tone[i] = sky[i] + flash }
+
+  let far = 20000
+  let ball_drawn = false
+  for back in range(RING_COUNT()) {
+    let i = RING_COUNT() - 1 - back
+    if !ball_drawn && r[i * 6] <= BALL_Z() {
+      draw_sparks(world)
+      if s[MODE()] < 2 { draw_ball(world) }
+      ball_drawn = true
+    }
+    draw_dust(world, r[i * 6], far)
+    far = r[i * 6]
+    draw_ring(world, i)
+  }
+  if !ball_drawn {
+    draw_sparks(world)
+    if s[MODE()] < 2 { draw_ball(world) }
+  }
+
+  let pixels = world[PIXELS()]
+  let colours = world[PALETTE()]
+  for i in range(len(tone)) { pixels[i] = colours[clamp(tone[i], 0, 1023)] }
+}
+
+// ---- sound: 22050 samples a second
+
+// How far a note moves through one wave (1048576) per sample.
+fn pitch(note: int) -> int {
+  let steps = [4096, 4340, 4598, 4871, 5161, 5468, 5793, 6137, 6502, 6889, 7298, 7732]
+  let out = 2615 * steps[note % 12] / 4096    // 2615 is a 55 Hz A
+  for i in range(note / 12) { out *= 2 }
+  return out
+}
+
+@export
+fn sound(world: list[list[int]], out: list[int]) -> none {
+  let s = world[STATE()]
+  let a = world[AUDIO()]
+  let table = world[SINE()]
+  let level = stage(world)
+  let chords = [0, 8, 3, 10]                  // A minor, F, C, G
+  let climb = [0, 7, 12, 15, 19, 15, 12, 7]
+  let length = 2900 - level * 250             // one sixteenth note
+  let playing = s[MODE()] == 1
+
+  if s[CHIME()] != a[4] {                     // passed a ring
+    a[4] = s[CHIME()]
+    a[5] = 9000
+    a[6] = pitch(36 + [0, 3, 5, 7, 10, 12, 15, 17, 19, 22][s[STREAK()]])
+  }
+  if s[BOOM()] != a[7] {                      // hit one
+    a[7] = s[BOOM()]
+    a[8] = 22000
+  }
+
+  let beat = a[1]
+  let bass = pitch(chords[beat / 16 % 4])
+  let lead = pitch(chords[beat / 16 % 4] % 12 + 24 + climb[beat % 8])
+  for i in range(len(out)) {
+    a[0] += 1
+    if a[0] >= length {
+      a[0] = 0
+      a[1] += 1
+      beat = a[1]
+      bass = pitch(chords[beat / 16 % 4])
+      lead = pitch(chords[beat / 16 % 4] % 12 + 24 + climb[beat % 8])
+    }
+    let left = length - a[0]
+    a[2] = (a[2] + bass) % 1048576
+    a[3] = (a[3] + lead) % 1048576
+    let mix = sin(table, a[2] / 1024) * 5
+    mix += sin(table, a[2] / 512) * 2
+    mix += sin(table, a[3] / 1024) * 3 * left / length
+    if playing || a[8] > 0 {
+      let since = beat % 4 * length + a[0]
+      if level > 0 && since < 3600 {          // kick drum: a falling tone
+        a[9] = (a[9] + 1500 + 12000 * (3600 - since) / 3600) % 1048576
+        mix += sin(table, a[9] / 1024) * 9 * (3600 - since) / 3600
+      }
+      if level > 1 && beat % 2 == 1 && a[0] < 500 {
+        a[10] = (a[10] * 1103515245 + 12345) % 2147483648
+        mix += (a[10] / 65536 % 4096 - 2048) * (500 - a[0]) / 500
+      }
+    }
+    if a[5] > 0 {
+      a[11] = (a[11] + a[6]) % 1048576
+      mix += sin(table, a[11] / 1024) * 6 * a[5] / 9000
+      mix += sin(table, a[11] / 512) * 2 * a[5] / 9000
+      a[5] -= 1
+    }
+    if a[8] > 0 {
+      a[10] = (a[10] * 1103515245 + 12345) % 2147483648
+      a[12] += (a[10] / 65536 % 16384 - 8192 - a[12]) / (2 + (22000 - a[8]) / 700)
+      mix += a[12] * a[8] / 14000
+      a[8] -= 1
+    }
+    out[i] = clamp(mix, -32000, 32000)
+  }
+}
+
+// ---- for the page
+
+@export
+fn look(world: list[list[int]], slot: int) -> int { return world[STATE()][slot] }
+
+@export
+fn picture(world: list[list[int]]) -> list[int] { return world[PIXELS()] }
+
+@export
+fn silence(n: int) -> list[int] { return filled(n, 0) }
+
+// ---- tests
+
+// Steers for the middle of the next hole, like a careful player.
+fn autopilot(seed: int, steps: int) -> list[list[int]] {
+  let world = create(64, 36, seed)
+  restart(world)
+  for i in range(steps) {
+    let slot = 0
+    while world[RINGS()][slot * 6 + 4] == 1 { slot += 1 }
+    step(world, hole(world, slot, 0), hole(world, slot, 1))
+    if world[STATE()][MODE()] == 2 { return world }
+  }
+  return world
+}
+
+test "sine is close to the real thing" {
+  let t = sine_table()
+  assert sin(t, 0) == 0 && sin(t, 256) == 1024 && sin(t, 768) == -1024
+  assert sin(t, -256) == -1024 && cos(t, 0) == 1024
+  let eighth = sin(t, 128)
+  assert eighth > 715 && eighth < 733
+}
+
+test "a careful player can reach the last stage" {
+  for seed in range(1, 9) {
+    let world = autopilot(seed * 7919, 3600)
+    assert world[STATE()][MODE()] == 1
+    assert stage(world) == 2
+  }
+}
+
+test "holding still does not win" {
+  let world = create(64, 36, 5)
+  restart(world)
+  for i in range(3600) { step(world, 0, 0) }
+  assert world[STATE()][MODE()] == 2
+}
+
+test "every frame draws, even while crashing" {
+  let world = create(64, 36, 11)
+  for i in range(400) {
+    if i == 60 { restart(world) }
+    step(world, 700, 700)
+    draw(world)
+  }
+  assert world[STATE()][MODE()] == 2
+  for p in picture(world) { assert p >= 4278190080 && p <= 4294967295 }
+}
+
+test "sound is never silent and never too loud" {
+  let world = create(64, 36, 3)
+  let out = silence(22050)
+  sound(world, out)
+  let peak = 0
+  for v in out { peak = max(peak, v) }
+  assert peak > 4000 && peak <= 32000
+}
+
+fn main() {
+  let world = autopilot(7919, 3600)
+  print("One minute on autopilot: " + world[STATE()][PASSED()] + " rings, score " + world[STATE()][SCORE()])
+}
