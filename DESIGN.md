@@ -44,7 +44,7 @@ running Ondra programs.
 | Feature | Today | Later |
 |---|---|---|
 | Declared effects | `@cap(io)`, checked and inferred through every call | `@cap(db.read)`, `@cap(network)`, fakes for tests |
-| No garbage collector | Native code, `@no_alloc` checked | Ownership/arenas, inferred borrowing, no lifetime annotations |
+| No garbage collector | Reference counting with inferred borrowing, `@no_alloc` checked | Fewer counts through ownership; arenas |
 | LLVM backend, fast | clang -O2 native executables | ThinLTO, SIMD, benchmark suite with honest losses |
 | WebAssembly | Not yet | `--target wasm` via clang, browser + server |
 | Verification (model checking) | Not yet | `verify` specs for state machines |
@@ -79,8 +79,10 @@ What sets Ondra apart (the "suit all" part):
 
 ## Roadmap, in order
 
-1. **Runtime + data**: lists, records, strings done properly
-   (ownership/arenas, no leaks), `for`, pipelines, lambdas.
+1. **Runtime + data**: lists, strings and `for` are done (reference
+   counted, no leaks). Next: records, pipelines, lambdas. Counting is
+   complete today because no value can contain itself; records that refer
+   to their own type would break that and need a decision first.
    This unlocks the reference interpreter's features natively.
 2. **WebAssembly target**: `ondrac build --target wasm`, run in browser.
 3. **Modules + standard library**: files, JSON, HTTP — all behind

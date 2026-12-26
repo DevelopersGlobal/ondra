@@ -10,7 +10,11 @@ The name **Ondra** comes from “one”: one language for every layer.
 - **script** — locals inferred, no ceremony. Prototype quickly.
 - **app** — types and capabilities (`@cap(io)`) required and checked.
 - **system** — types, capabilities, and `@no_alloc` enforced, compiled
-  to native code with no interpreter and no garbage collector.
+  to native code with no interpreter and no garbage collector (strings
+  and lists are reference counted and freed right away).
+
+**New here? Start with [GUIDE.md](GUIDE.md)**: install, first program, and
+the whole language in 10 minutes.
 
 The aim is to have the scripting, app and systems layers in the same
 language, without a rewrite when a prototype grows up.
@@ -29,8 +33,7 @@ source.ondra -> lexer -> parser -> checker -> LLVM IR -> clang -O2
 `compiler/ondrac.c` is one C file, no dependencies beyond libc.
 Python is not needed to build the compiler or run Ondra programs.
 The old interpreter lives in `reference/` only as a bootstrap oracle
-for features the native subset does not cover yet (lists, records,
-pipelines). Long term, the frontend should be rewritten in Ondra
+for features the native subset does not cover yet (records, pipelines). Long term, the frontend should be rewritten in Ondra
 itself — self-hosting, like Rust and Go.
 
 Ondra uses LLVM as its backend (through clang) instead of
@@ -41,6 +44,7 @@ writing a code generator for every CPU from scratch.
 Unzip this folder anywhere, open Terminal inside it, then:
 
 ```bash
+make install    # puts ondrac in ~/.local/bin, then: ondrac run file.ondra
 make            # builds ./ondrac (needs clang; see below)
 make examples   # builds and runs hello, fib, sum_to
 make test       # compiler tests
@@ -96,12 +100,16 @@ followed the same way.
 
 ## What works today (native subset)
 
-- `int`, `str`, `bool`, `none`; typed function boundaries, inferred locals
+- `int`, `str`, `bool`, `none`, `list[...]` (nested too); typed function boundaries, inferred locals
 - Functions, recursion, `let`, assignment (`=`, `+=`, ...), `if/else`, `while`
 - `for i in range(end)` / `range(start, end)`, `break`, `continue`
 - `test "name" { assert ... }` blocks, run by `ondrac test`, one process each
 - Integer overflow and division by zero stop the program with `file:line`
-- `print`, string concatenation (`"n=" + n`), comparisons, logic
+- Lists: `[1, 2]`, `xs[i]`, `xs[i] = v`, `push`, `len`, `for x in xs`; every
+  index is checked. Assigning or passing a list shares it.
+- Strings and lists are freed automatically, without a garbage collector
+- `ondrac run file.ondra` builds and runs in one step
+- `print`, `str`, `len`, string concatenation (`"n=" + n`), comparisons, logic
 - Profile checks: app/system require types; capabilities are checked
   through every call, however deep
 - `@no_alloc` checks: allocating operations are rejected, including
@@ -111,19 +119,20 @@ followed the same way.
 
 ## What does not exist yet (honest list)
 
-- Lists, records, pipelines, lambdas, `for` over lists — still only in the
-  `reference/` interpreter. These need a runtime library and a memory
-  model (ownership/arenas, no GC), which is the next big step.
+- Records, pipelines, lambdas — still only in the `reference/`
+  interpreter. Records are the next step.
+- No removing list items yet, and no reading single characters of a str.
 - No WebAssembly target yet (it is step 2 in DESIGN.md).
 - No standard library beyond `print`, no package manager, formatter,
   editor support, async/tasks, FFI, UI library, or verification
   (property tests / model checking) yet.
-- String concatenation leaks memory for now; `@no_alloc` code avoids it.
+- `@no_alloc` covers allocating; letting go of the last reference to a
+  list can still free memory inside such a function.
 - `/` and `%` round toward zero, as in C; the reference interpreter
   follows Python there, so results differ for negative numbers.
 - One file per program; no modules yet.
 
-Ondra v0.3 is a tiny
+Ondra v0.4 is a tiny
 compiler proving the shape: profiles + effects + native code.
 See `DESIGN.md` for the roadmap, in order.
 
@@ -131,7 +140,9 @@ See `DESIGN.md` for the roadmap, in order.
 
 ```
 compiler/ondrac.c   the compiler (lexer, parser, checker, LLVM codegen, CLI)
-examples/           hello (script), fib (app), sum_to (system), safe_math (tests)
+examples/           hello (script), fib (app), sum_to (system),
+                    safe_math (tests), lists
+GUIDE.md            beginner guide; its examples run as part of make test
 tests/run_tests.sh  native build + checker rejection tests
 reference/          v0.1 Python interpreter, bootstrap oracle only
 DESIGN.md           design notes, roadmap

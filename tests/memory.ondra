@@ -1,0 +1,84 @@
+fn build(n: int) -> list[str] {
+  let out: list[str] = []
+  for i in range(n) { push(out, "item " + i) }
+  return out
+}
+fn total(xs: list[int]) -> int {
+  let t = 0
+  for x in xs { t += x }
+  return t
+}
+fn reassign(s: str, xs: list[int]) -> str {
+  s = s + "!"
+  s += "?"
+  xs = [9]
+  push(xs, 1)
+  return s
+}
+fn wipe(xs: list[str]) -> int {
+  for i in range(len(xs)) { xs[i] = "wiped" + i }
+  return 0
+}
+fn show2(s: str, n: int) -> none { print(s + n) }
+fn poke(s: str, xs: list[str]) -> str { xs[0] = "gone" + 1 return s }
+fn first(xs: list[str]) -> str {
+  for x in xs { if len(x) > 3 { return x } else { continue } }
+  return ""
+}
+fn grid(n: int) -> list[list[int]] {
+  let g: list[list[int]] = []
+  for i in range(n) {
+    let row: list[int] = []
+    for j in range(n) { push(row, i * j) }
+    push(g, row)
+  }
+  return g
+}
+fn row(g: list[list[int]], i: int) -> list[int] { return g[i] }
+fn early(n: int) -> none {
+  let s = "a" + n
+  if n > 1 { return }
+  print(s)
+}
+fn swap(g: list[list[int]]) -> int { g[0] = [7, 7] return 1 }
+fn main() {
+  let a = build(5)
+  print(a[4]) print(len(a)) print(first(a))
+  let xs = [1, 2, 3]
+  let alias = xs
+  push(alias, 4)
+  print(total(xs))
+  print(reassign("s" + 1, xs)) print(len(xs))
+  show2(a[0], wipe(a)) 
+  show2(a[1] + "", wipe(a))
+  print(poke(a[0], a)) print(a[0])
+  print(a[1] + wipe(a))
+  if a[1] == "x" + wipe(a) { print("no") }
+  let g = grid(4)
+  print(g[3][2]) g[3][2] += 10 print(g[3][2]) print(row(g, 3)[2])
+  g[0][swap(g)] = 5
+  print(g[0][1])
+  g[1] = g[0]  g[1] = g[1]
+  g[0][0] += swap(g)
+  print(g[0][0]) print(g[1][0])
+  a[2] += "x" + a[2]  print(a[2])
+  a[3] += 5  print(a[3])
+  let s = "ab"
+  s += s  s += s  s = s
+  s += str(true) + str(3) + str("q")
+  print(s) print(len("héé")) print(len(s))
+  let keep = s
+  s += "z"
+  print(keep) print(s)
+  let flags = [true, false]  flags[1] = !flags[1]  print(flags[1])
+  for x in [1, 2] { if x == 2 { break } }
+  for q in xs { if q == 1 { push(xs, 10) } }
+  print(total(xs))
+  for w in build(3) { let c = w + "!" if len(c) > 100 { print(c) } }
+  early(1) early(2)
+  build(2)
+  let e: list[list[str]] = [[], ["a" + 1, "b"], build(2)]
+  print(e[2][1]) print(len(e[0]))
+  let i = 0
+  while i < 3 { let t = "t" + i  i += 1  if i == 2 { continue }  print(t) }
+}

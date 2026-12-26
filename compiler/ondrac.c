@@ -1,5 +1,5 @@
 /*
- * ondrac - the Ondra compiler, v0.3.0 (tiny native subset)
+ * ondrac - the Ondra compiler, v0.4.0 (tiny native subset)
  *
  * Pipeline:  source -> lexer -> parser -> checker -> LLVM IR -> clang -O2
  *            -> native executable
@@ -11,7 +11,7 @@
  * pipelines). Long term, this frontend should be rewritten in Ondra
  * itself (self-hosting), the way the Rust and Go compilers are.
  *
- * Native subset today: int/str/bool/none, functions, let, assignment,
+ * Native subset today: int/str/bool/none/list[...], functions, let, assignment,
  * if/else, while, for-in-range, break/continue, recursion, print, string
  * concatenation, test blocks with assert, and the profile/capability/
  * @no_alloc checks (followed through every call). Function boundaries must be
@@ -30,7 +30,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define ONDRA_VERSION "0.3.0"
+#define ONDRA_VERSION "0.4.0"
 
 /* ------------------------------------------------------------------ util */
 
@@ -91,10 +91,29 @@ static char *xasprintf(const char *fmt, ...) {
 
 /* ------------------------------------------------------------------ types */
 
-typedef enum { TY_UNKNOWN, TY_INT, TY_STR, TY_BOOL, TY_NONE } Type;
+/* A type is a small number. list[T] types are added on demand after TY_LIST. */
+typedef int Type;
+enum { TY_UNKNOWN, TY_INT, TY_STR, TY_BOOL, TY_NONE, TY_LIST };
 typedef enum { PR_SCRIPT, PR_APP, PR_SYSTEM } Profile;
 
+static Type *list_elems = NULL;  /* element type of list type TY_LIST + i */
+static int nlist_types = 0;
+
+static bool is_list(Type t) { return t >= TY_LIST; }
+static Type elem_type(Type t) { return list_elems[t - TY_LIST]; }
+/* Strings and lists live on the heap and are reference counted. */
+static bool is_managed(Type t) { return t == TY_STR || is_list(t); }
+
+static Type list_of(Type elem) {
+    for (int i = 0; i < nlist_types; i++)
+        if (list_elems[i] == elem) return TY_LIST + i;
+    list_elems = xrealloc(list_elems, (size_t)(nlist_types + 1) * sizeof(Type));
+    list_elems[nlist_types] = elem;
+    return TY_LIST + nlist_types++;
+}
+
 static const char *type_name(Type t) {
+    if (is_list(t)) return xasprintf("list[%s]", type_name(elem_type(t)));
     switch (t) {
         case TY_INT: return "int";
         case TY_STR: return "str";
@@ -105,6 +124,7 @@ static const char *type_name(Type t) {
 }
 
 static const char *llvm_type(Type t) {
+    if (is_list(t)) return "ptr";
     switch (t) {
         case TY_INT: return "i64";
         case TY_STR: return "ptr";
@@ -238,7 +258,8 @@ static void lex(const char *src) {
 typedef enum {
     ND_FN, ND_PARAM, ND_BLOCK, ND_LET, ND_ASSIGN, ND_RETURN, ND_IF, ND_WHILE,
     ND_FOR, ND_BREAK, ND_CONTINUE, ND_ASSERT,
-    ND_EXPR, ND_CALL, ND_VAR, ND_INT, ND_STR, ND_BOOL, ND_BINARY, ND_UNARY
+    ND_EXPR, ND_CALL, ND_VAR, ND_INT, ND_STR, ND_BOOL, ND_BINARY, ND_UNARY,
+    ND_LIST, ND_INDEX
 } NodeKind;
 
 typedef struct Node {
@@ -334,20 +355,19 @@ static Type parse_type(void) {
     if (t->kind != TK_IDENT)
         die_at(t->line, t->col, "expected a type, got '%s'", t->text);
     advance();
-    if (eat_sym("[")) {  /* list[int] etc: not in the native subset yet */
-        int depth = 1;
-        while (depth > 0 && cur()->kind != TK_EOF) {
-            if (at_sym("[")) depth++;
-            else if (at_sym("]")) depth--;
-            advance();
-        }
-        return TY_UNKNOWN;
+    if (strcmp(t->text, "list") == 0) {
+        expect_sym("[");
+        Token *inner = cur();
+        Type elem = parse_type();
+        if (elem == TY_NONE) die_at(inner->line, inner->col, "a list cannot hold none");
+        expect_sym("]");
+        return list_of(elem);
     }
     if (strcmp(t->text, "int") == 0) return TY_INT;
     if (strcmp(t->text, "str") == 0) return TY_STR;
     if (strcmp(t->text, "bool") == 0) return TY_BOOL;
     if (strcmp(t->text, "none") == 0) return TY_NONE;
-    return TY_UNKNOWN;  /* custom/record types: not in the native subset yet */
+    die_at(t->line, t->col, "unknown type '%s' (int, str, bool, none or list[...])", t->text);
 }
 
 /* annotations before a fn: @profile(app) @cap(io) @no_alloc @io */
@@ -488,7 +508,7 @@ static Node *parse_statement(void) {
         nd->b = parse_block();
         return nd;
     }
-    if (at_kw("for")) {  /* for i in range(end) / range(start, end) */
+    if (at_kw("for")) {  /* for i in range(end) / range(start, end) / some_list */
         advance();
         Node *nd = new_node(ND_FOR, tok->line, tok->col);
         nd->name = xstrdup(expect_ident("a loop variable")->text);
@@ -496,19 +516,21 @@ static Node *parse_statement(void) {
             die_at(cur()->line, cur()->col, "expected 'in', got '%s'", cur()->text);
         advance();
         Token *range = cur();
-        if (!at_kw("range"))
-            die_at(range->line, range->col,
-                   "for loops only work over range(...) in the native subset");
-        advance();
-        expect_sym("(");
-        nd->a = parse_expr();
-        if (eat_sym(",")) {
-            nd->c = parse_expr();
+        if (at_kw("range") && tokens[pos + 1].kind == TK_SYM &&
+            strcmp(tokens[pos + 1].text, "(") == 0) {
+            advance();
+            advance();
+            nd->a = parse_expr();
+            if (eat_sym(",")) {
+                nd->c = parse_expr();
+            } else {
+                nd->c = nd->a;
+                nd->a = new_node(ND_INT, range->line, range->col);
+            }
+            expect_sym(")");
         } else {
-            nd->c = nd->a;
-            nd->a = new_node(ND_INT, range->line, range->col);
+            nd->a = parse_expr();  /* a list: no end expression in nd->c */
         }
-        expect_sym(")");
         nd->b = parse_block();
         return nd;
     }
@@ -531,10 +553,11 @@ static Node *parse_statement(void) {
          strcmp(cur()->text, "-=") == 0 || strcmp(cur()->text, "*=") == 0 ||
          strcmp(cur()->text, "/=") == 0 || strcmp(cur()->text, "%=") == 0)) {
         Token *op = advance();
-        if (expr->kind != ND_VAR)
+        if (expr->kind != ND_VAR && expr->kind != ND_INDEX)
             die_at(expr->line, expr->col, "invalid assignment target");
         Node *nd = new_node(ND_ASSIGN, tok->line, tok->col);
         nd->name = expr->name;
+        if (expr->kind == ND_INDEX) nd->b = expr;  /* xs[i] = value */
         snprintf(nd->op, sizeof(nd->op), "%s", op->text);
         nd->a = parse_expr();
         eat_sym(";");
@@ -582,9 +605,15 @@ static Node *parse_primary(void) {
         nd->ival = strcmp(tok->text, "true") == 0 ? 1 : 0;
         return nd;
     }
-    if (at_sym("[")) 
-        die_at(tok->line, tok->col,
-               "lists are not in the native subset yet (see reference/ interpreter)");
+    if (eat_sym("[")) {
+        Node *nd = new_node(ND_LIST, tok->line, tok->col);
+        while (!at_sym("]")) {
+            nd->a = list_append(nd->a, parse_expr());
+            if (!eat_sym(",")) break;
+        }
+        expect_sym("]");
+        return nd;
+    }
     if (at_sym("{"))
         die_at(tok->line, tok->col,
                "records are not in the native subset yet (see reference/ interpreter)");
@@ -607,15 +636,27 @@ static Node *parse_primary(void) {
             call->a = args;
             return call;
         }
-        if (at_sym(".") || at_sym("["))
-            die_at(cur()->line, cur()->col,
-                   "field/index access is not in the native subset yet");
         Node *var = new_node(ND_VAR, tok->line, tok->col);
         var->name = xstrdup(tok->text);
         return var;
     }
     die_at(tok->line, tok->col, "unexpected '%s'", tok->text);
     return NULL;
+}
+
+static Node *parse_postfix(void) {
+    Node *nd = parse_primary();
+    for (;;) {
+        Token *tok = cur();
+        if (at_sym("."))
+            die_at(tok->line, tok->col, "field access is not in the native subset yet");
+        if (!eat_sym("[")) return nd;
+        Node *index = new_node(ND_INDEX, tok->line, tok->col);
+        index->a = nd;
+        index->b = parse_expr();
+        expect_sym("]");
+        nd = index;
+    }
 }
 
 static Node *parse_unary(void) {
@@ -628,7 +669,7 @@ static Node *parse_unary(void) {
         nd->a = parse_unary();
         return nd;
     }
-    return parse_primary();
+    return parse_postfix();
 }
 
 static Node *parse_binary_level(Node *(*sub)(void), const char **ops) {
@@ -703,6 +744,7 @@ static Node *parse_program(void) {
 typedef struct {
     char *name;
     Type type;
+    bool owned;  /* holds a counted reference, released when the function ends */
 } Local;
 
 typedef struct {
@@ -735,7 +777,7 @@ static int add_local(const char *name, Type type) {
                                    (size_t)curinfo->caplocals * sizeof(Local));
     }
     int sym = curinfo->nlocals++;
-    curinfo->locals[sym] = (Local){xstrdup(name), type};
+    curinfo->locals[sym] = (Local){xstrdup(name), type, is_managed(type)};
     if (curinfo->nvisible == curinfo->capvisible) {
         curinfo->capvisible = curinfo->capvisible ? curinfo->capvisible * 2 : 16;
         curinfo->visible = xrealloc(curinfo->visible,
@@ -762,8 +804,77 @@ static int count_list(Node *head) {
     return n;
 }
 
+static bool is_builtin(const char *name) {
+    static const char *names[] = {"print", "len", "push", "str", "range", NULL};
+    for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return true;
+    return false;
+}
+
+static void need_args(Node *nd, int n) {
+    if (count_list(nd->a) != n)
+        die_at(nd->line, nd->col, "%s() takes exactly %d argument%s",
+               nd->name, n, n == 1 ? "" : "s");
+}
+
+static void note_alloc(Node *nd, const char *what) {
+    if (curinfo->fn->no_alloc)
+        die_at(nd->line, nd->col, "@no_alloc: %s allocates, not allowed in %s()",
+               what, curinfo->fn->name);
+    curinfo->allocates = true;
+}
+
+/* Like check_expr, but the context says which type is wanted. That is what
+   gives an empty list its type. The caller still compares the result. */
+static Type check_expect(Node *nd, Type want) {
+    if (nd->kind != ND_LIST) return check_expr(nd);
+    note_alloc(nd, "a list");
+    Type elem = is_list(want) ? elem_type(want) : TY_UNKNOWN;
+    if (!nd->a && elem == TY_UNKNOWN)
+        die_at(nd->line, nd->col,
+               "an empty list needs a type, e.g. let xs: list[int] = []");
+    for (Node *item = nd->a; item; item = item->next) {
+        Type t = check_expect(item, elem);
+        if (elem == TY_UNKNOWN) elem = t;
+        if (t == TY_NONE) die_at(item->line, item->col, "a list cannot hold none");
+        if (t != elem)
+            die_at(item->line, item->col, "this list holds %s, but this item is %s",
+                   type_name(elem), type_name(t));
+    }
+    nd->type = list_of(elem);
+    return nd->type;
+}
+
 static Type check_call(Node *nd) {
     Node *fn = curinfo->fn;
+    if (strcmp(nd->name, "len") == 0) {
+        need_args(nd, 1);
+        Type t = check_expr(nd->a);
+        if (!is_managed(t))
+            die_at(nd->line, nd->col, "len() needs a list or str, got %s", type_name(t));
+        return nd->type = TY_INT;
+    }
+    if (strcmp(nd->name, "str") == 0) {
+        need_args(nd, 1);
+        Type t = check_expr(nd->a);
+        if (t != TY_INT && t != TY_BOOL && t != TY_STR)
+            die_at(nd->line, nd->col, "str() cannot convert %s yet", type_name(t));
+        note_alloc(nd, "str()");
+        return nd->type = TY_STR;
+    }
+    if (strcmp(nd->name, "push") == 0) {
+        need_args(nd, 2);
+        Type list = check_expr(nd->a);
+        if (!is_list(list))
+            die_at(nd->line, nd->col, "push() needs a list first, got %s", type_name(list));
+        Type item = check_expect(nd->a->next, elem_type(list));
+        if (item != elem_type(list))
+            die_at(nd->a->next->line, nd->a->next->col, "cannot push %s onto %s",
+                   type_name(item), type_name(list));
+        note_alloc(nd, "push()");
+        return nd->type = TY_NONE;
+    }
+    if (strcmp(nd->name, "range") == 0)
+        die_at(nd->line, nd->col, "range() only works in a for loop in the native subset");
     if (strcmp(nd->name, "print") == 0) {
         if (count_list(nd->a) != 1)
             die_at(nd->line, nd->col, "print() takes exactly 1 argument");
@@ -790,7 +901,7 @@ static Type check_call(Node *nd) {
     Node *arg = nd->a;
     Node *param = callee->fn->a;
     while (arg && param) {
-        Type at = check_expr(arg);
+        Type at = check_expect(arg, param->type);
         if (at != param->type)
             die_at(arg->line, arg->col,
                    "argument '%s' of %s(): expected %s, got %s",
@@ -822,6 +933,17 @@ static Type check_expr(Node *nd) {
             return nd->type;
         }
         case ND_CALL: return check_call(nd);
+        case ND_LIST: return check_expect(nd, TY_UNKNOWN);
+        case ND_INDEX: {
+            Type list = check_expr(nd->a);
+            if (!is_list(list))
+                die_at(nd->line, nd->col, "only lists can be indexed, got %s", type_name(list));
+            Type index = check_expr(nd->b);
+            if (index != TY_INT)
+                die_at(nd->b->line, nd->b->col, "a list index must be int, got %s",
+                       type_name(index));
+            return nd->type = elem_type(list);
+        }
         case ND_UNARY: {
             Type inner = check_expr(nd->a);
             if (strcmp(nd->op, "-") == 0) {
@@ -866,6 +988,8 @@ static Type check_expr(Node *nd) {
                 if (lt != rt)
                     die_at(nd->line, nd->col, "cannot compare %s with %s",
                            type_name(lt), type_name(rt));
+                if (is_list(lt) || lt == TY_NONE)
+                    die_at(nd->line, nd->col, "cannot compare %s values yet", type_name(lt));
                 nd->type = TY_BOOL;
                 return TY_BOOL;
             }
@@ -894,7 +1018,7 @@ static void check_stmt(Node *nd) {
     Node *fn = curinfo->fn;
     switch (nd->kind) {
         case ND_LET: {
-            Type value = check_expr(nd->a);
+            Type value = check_expect(nd->a, nd->declared);
             if (nd->declared != TY_UNKNOWN && nd->declared != value)
                 die_at(nd->line, nd->col, "variable '%s': declared %s, got %s",
                        nd->name, type_name(nd->declared), type_name(value));
@@ -906,13 +1030,21 @@ static void check_stmt(Node *nd) {
             break;
         }
         case ND_ASSIGN: {
-            int sym = lookup_local(nd->name);
-            if (sym < 0)
-                die_at(nd->line, nd->col,
-                       "cannot assign to undeclared '%s' (use let first)", nd->name);
-            nd->sym = sym;
-            Type target = curinfo->locals[sym].type;
-            Type value = check_expr(nd->a);
+            Type target;
+            if (nd->b) {
+                target = check_expr(nd->b);
+                nd->name = "a list item";
+            } else {
+                int sym = lookup_local(nd->name);
+                if (sym < 0)
+                    die_at(nd->line, nd->col,
+                           "cannot assign to undeclared '%s' (use let first)", nd->name);
+                nd->sym = sym;
+                target = curinfo->locals[sym].type;
+                /* a parameter that gets reassigned needs its own reference */
+                curinfo->locals[sym].owned = is_managed(target);
+            }
+            Type value = check_expect(nd->a, target);
             if (strcmp(nd->op, "=") == 0) {
                 if (value != target)
                     die_at(nd->line, nd->col, "cannot assign %s to '%s' of type %s",
@@ -941,7 +1073,7 @@ static void check_stmt(Node *nd) {
                     die_at(nd->line, nd->col, "%s() must return %s",
                            fn->name, type_name(fn->type));
             } else {
-                Type value = check_expr(nd->a);
+                Type value = check_expect(nd->a, fn->type);
                 if (value != fn->type)
                     die_at(nd->line, nd->col, "%s() must return %s, got %s",
                            fn->name, type_name(fn->type), type_name(value));
@@ -968,6 +1100,21 @@ static void check_stmt(Node *nd) {
             break;
         }
         case ND_FOR: {
+            if (!nd->c) {
+                Type list = check_expr(nd->a);
+                if (!is_list(list))
+                    die_at(nd->line, nd->col, "for needs a list or range(...), got %s",
+                           type_name(list));
+                int before = curinfo->nvisible;
+                nd->sym = add_local(nd->name, elem_type(list));
+                add_local(" counter", TY_INT);
+                add_local(" list", list);
+                loop_depth++;
+                check_block(nd->b);
+                loop_depth--;
+                curinfo->nvisible = before;
+                break;
+            }
             Type from = check_expr(nd->a), to = check_expr(nd->c);
             if (from != TY_INT || to != TY_INT)
                 die_at(nd->line, nd->col, "range() needs int bounds, got %s and %s",
@@ -1064,6 +1211,8 @@ static void check_program(Node *program, bool need_main) {
         for (int j = 0; j < i; j++)
             if (strcmp(fninfos[j].fn->name, fn->name) == 0)
                 die_at(fn->line, fn->col, "duplicate function '%s'", fn->name);
+        if (is_builtin(fn->name))
+            die_at(fn->line, fn->col, "'%s' is built in; pick another name", fn->name);
         fninfos[i++].fn = fn;
     }
 
@@ -1086,7 +1235,7 @@ static void check_program(Node *program, bool need_main) {
                 if (p->type == TY_UNKNOWN)
                     die_at(p->line, p->col,
                            "parameter '%s' of %s() needs a type in the native "
-                           "subset (int, str or bool)", p->name, fn->name);
+                           "subset (int, str, bool or list[...])", p->name, fn->name);
             }
             if (fn->type == TY_UNKNOWN)
                 die_at(fn->line, fn->col,
@@ -1099,8 +1248,13 @@ static void check_program(Node *program, bool need_main) {
                     die_at(p->line, p->col, "%s profile: parameter '%s' needs a type",
                            profile_name(fn->profile), p->name);
         }
-        for (Node *p = fn->a; p; p = p->next)
-            add_local(p->name, p->type);
+        for (Node *p = fn->a; p; p = p->next) {
+            if (p->type == TY_NONE)
+                die_at(p->line, p->col, "parameter '%s' cannot be none", p->name);
+            /* borrowed: the caller keeps arguments alive during the call */
+            int sym = add_local(p->name, p->type);  /* may move locals */
+            curinfo->locals[sym].owned = false;
+        }
         check_block(fn->b);
         if (fn->type != TY_NONE) {
             if (!always_returns(fn->b))
@@ -1148,10 +1302,9 @@ static char *new_reg(void) {
     return xasprintf("%%r%d", reg_counter++);
 }
 
-static void emit_message(const char *name, const char *s) {
+static void emit_bytes(const char *s) {
     size_t len = strlen(s);
-    fprintf(out, "@.%s = private unnamed_addr constant [%zu x i8] c\"",
-            name, len + 1);
+    fprintf(out, "[%zu x i8] c\"", len + 1);
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)s[i];
         if (c >= 32 && c < 127 && c != '"' && c != '\\')
@@ -1159,22 +1312,130 @@ static void emit_message(const char *name, const char *s) {
         else
             fprintf(out, "\\%02X", c);
     }
-    fprintf(out, "\\00\"\n");
+    fprintf(out, "\\00\"");
 }
 
-static void emit_string_global(int id, const char *s) {
-    char *name = xasprintf("str%d", id);
-    emit_message(name, s);
-    free(name);
+/* Naming: user functions are @ondra_name and the runtime is @ondra.name, so
+   no function name in a program can collide with the runtime. */
+
+/* A plain C string, for the runtime's own messages and formats. */
+static void emit_message(const char *name, const char *s) {
+    fprintf(out, "@.%s = private unnamed_addr constant ", name);
+    emit_bytes(s);
+    fprintf(out, "\n");
+}
+
+/* An Ondra str: count (-1 = never freed), length, capacity, then the bytes.
+   Programs hold a pointer to the bytes; the header sits just before them. */
+static void emit_str_object(const char *name, const char *s) {
+    size_t len = strlen(s);
+    fprintf(out, "@.%s.obj = private constant {i64, i64, i64, [%zu x i8]} "
+                 "{i64 -1, i64 %zu, i64 %zu, ", name, len + 1, len, len);
+    emit_bytes(s);
+    fprintf(out, "}\n@.%s = private alias i8, getelementptr (i8, ptr @.%s.obj, i64 24)\n",
+            name, name);
+}
+
+/* ---- reference counting ----
+   emit_expr() hands back str and list values owned: one reference that the
+   caller must store or release. emit_operand() avoids that work when a value
+   is only looked at and something else is sure to keep it alive. */
+
+static void emit_retain(Type t, const char *value) {
+    if (is_managed(t))
+        fprintf(out, "  call void @ondra.retain_%s(ptr %s)\n", t == TY_STR ? "str" : "list", value);
+}
+
+static void emit_release(Type t, const char *value) {
+    if (t == TY_STR) fprintf(out, "  call void @ondra.release_str(ptr %s)\n", value);
+    else if (is_list(t)) fprintf(out, "  call void @ondra.release_list%d(ptr %s)\n", t - TY_LIST, value);
+}
+
+/* Puts an owned value in a local, releasing what the local held before. */
+static void emit_store_local(int sym, const char *value) {
+    Type t = curinfo->locals[sym].type;
+    char *old = NULL;
+    if (is_managed(t)) {
+        old = new_reg();
+        fprintf(out, "  %s = load ptr, ptr %%v%d\n", old, sym);
+    }
+    fprintf(out, "  store %s %s, ptr %%v%d\n", llvm_type(t), value, sym);
+    if (old) emit_release(t, old);
+}
+
+static void emit_release_locals(void) {
+    for (int i = 0; i < curinfo->nlocals; i++)
+        if (curinfo->locals[i].owned) {
+            char *reg = new_reg();
+            fprintf(out, "  %s = load ptr, ptr %%v%d\n", reg, i);
+            emit_release(curinfo->locals[i].type, reg);
+        }
+}
+
+/* Only user functions can change lists while an expression is running. */
+static bool calls_user_fn(Node *nd) {
+    if (!nd) return false;
+    if (nd->kind == ND_CALL && find_fn(nd->name)) return true;
+    if (calls_user_fn(nd->a) || calls_user_fn(nd->b) || calls_user_fn(nd->c)) return true;
+    if (nd->kind == ND_CALL || nd->kind == ND_LIST)
+        for (Node *arg = nd->a; arg; arg = arg->next)
+            if (calls_user_fn(arg)) return true;
+    return false;
+}
+
+static bool can_borrow(Node *nd) {
+    return nd->kind == ND_VAR || nd->kind == ND_STR ||
+           (nd->kind == ND_INDEX && can_borrow(nd->a) && !calls_user_fn(nd->b));
 }
 
 static char *emit_expr(Node *nd);
 static void emit_block(Node *block);
+static char *emit_slot(const char *list, const char *index, int line);
+static char *emit_str_of(Type t, char *value);
+
+/* A value to look at. *owned says whether the caller must release it.
+   `disturbed` means user code may run before the value is used; that code can
+   replace list items, but never this function's own variables. */
+static char *emit_operand(Node *nd, bool disturbed, bool *owned) {
+    *owned = false;
+    if (is_managed(nd->type)) {
+        if (nd->kind == ND_VAR) {
+            char *reg = new_reg();
+            fprintf(out, "  %s = load ptr, ptr %%v%d\n", reg, nd->sym);
+            return reg;
+        }
+        if (nd->kind == ND_INDEX && !disturbed && can_borrow(nd)) {
+            bool unused;
+            char *list = emit_operand(nd->a, false, &unused);
+            char *slot = emit_slot(list, emit_expr(nd->b), nd->line);
+            char *reg = new_reg();
+            fprintf(out, "  %s = load ptr, ptr %s, !tbaa !4\n", reg, slot);
+            return reg;
+        }
+        *owned = nd->kind != ND_STR;
+    }
+    return emit_expr(nd);
+}
+
+static char *emit_slot(const char *list, const char *index, int line) {
+    char *slot = new_reg();
+    fprintf(out, "  %s = call ptr @ondra.slot(ptr %s, i64 %s, i32 %d)\n",
+            slot, list, index, line);
+    return slot;
+}
+
+/* Appends an owned value to a list. */
+static void emit_push(Type elem, const char *list, const char *value) {
+    char *slot = new_reg();
+    fprintf(out, "  %s = call ptr @ondra.grow(ptr %s)\n", slot, list);
+    fprintf(out, "  store %s %s, ptr %s, !tbaa !4\n", llvm_type(elem), value, slot);
+}
 
 static char *emit_call(Node *nd) {
     if (strcmp(nd->name, "print") == 0) {
         Node *arg = nd->a;
-        char *value = emit_expr(arg);
+        bool owned;
+        char *value = emit_operand(arg, false, &owned);
         char *reg = new_reg();
         if (arg->type == TY_INT) {
             fprintf(out, "  %s = call i32 (ptr, ...) @printf(ptr @.fmt_int, i64 %s)\n",
@@ -1189,14 +1450,35 @@ static char *emit_call(Node *nd) {
             fprintf(out, "  %s = call i32 (ptr, ...) @printf(ptr @.fmt_str, ptr %s)\n",
                     reg, sel);
         }
+        if (owned) emit_release(arg->type, value);
+        return xstrdup("0");
+    }
+    if (strcmp(nd->name, "len") == 0) {
+        bool owned;
+        char *value = emit_operand(nd->a, false, &owned);
+        char *reg = new_reg();
+        fprintf(out, "  %s = call i64 @ondra.len_%s(ptr %s)\n", reg,
+                nd->a->type == TY_STR ? "str" : "list", value);
+        if (owned) emit_release(nd->a->type, value);
+        return reg;
+    }
+    if (strcmp(nd->name, "str") == 0)
+        return emit_str_of(nd->a->type, emit_expr(nd->a));
+    if (strcmp(nd->name, "push") == 0) {
+        Node *item = nd->a->next;
+        bool owned;
+        char *list = emit_operand(nd->a, calls_user_fn(item), &owned);
+        emit_push(item->type, list, emit_expr(item));
+        if (owned) emit_release(nd->a->type, list);
         return xstrdup("0");
     }
     FnInfo *callee = find_fn(nd->name);
     int nargs = count_list(nd->a);
     char **values = xmalloc(sizeof(char *) * (size_t)(nargs ? nargs : 1));
+    bool *owned = xmalloc(sizeof(bool) * (size_t)(nargs ? nargs : 1));
     int i = 0;
-    for (Node *arg = nd->a; arg; arg = arg->next)
-        values[i++] = emit_expr(arg);
+    for (Node *arg = nd->a; arg; arg = arg->next, i++)
+        values[i] = emit_operand(arg, true, &owned[i]);
     char *reg = NULL;
     if (callee->fn->type != TY_NONE) {
         reg = new_reg();
@@ -1211,6 +1493,9 @@ static char *emit_call(Node *nd) {
         fprintf(out, "%s %s", llvm_type(param->type), values[i]);
     }
     fprintf(out, ")\n");
+    i = 0;
+    for (Node *param = callee->fn->a; param; param = param->next, i++)
+        if (owned[i]) emit_release(param->type, values[i]);
     return reg ? reg : xstrdup("0");
 }
 
@@ -1238,31 +1523,39 @@ static char *emit_logic(Node *nd) {
    on overflow or division by zero, instead of giving a wrong answer. */
 static char *emit_arith(const char *helper, const char *left, const char *right, int line) {
     char *reg = new_reg();
-    fprintf(out, "  %s = call i64 @ondra_%s(i64 %s, i64 %s, i32 %d)\n",
+    fprintf(out, "  %s = call i64 @ondra.%s(i64 %s, i64 %s, i32 %d)\n",
             reg, helper, left, right, line);
     return reg;
 }
 
-static char *emit_binary(Node *nd) {
-    if (strcmp(nd->op, "&&") == 0 || strcmp(nd->op, "||") == 0) return emit_logic(nd);
-    char *left = emit_expr(nd->a);
-    char *right = emit_expr(nd->b);
-    const char *op = nd->op;
-    if (nd->type == TY_INT) {
+/* Turns an owned value into an owned str. */
+static char *emit_str_of(Type t, char *value) {
+    if (t == TY_STR) return value;
+    char *reg = new_reg();
+    if (t == TY_INT)
+        fprintf(out, "  %s = call ptr @ondra.str_int(i64 %s)\n", reg, value);
+    else
+        fprintf(out, "  %s = select i1 %s, ptr @.true_str, ptr @.false_str\n", reg, value);
+    return reg;
+}
+
+/* Applies an operator to values that are already computed; releases nothing. */
+static char *emit_op(const char *op, Type type, Type lt, char *left,
+                     Type rt, char *right, int line) {
+    if (type == TY_INT) {
         const char *helper = *op == '+' ? "add" : *op == '-' ? "sub"
                            : *op == '*' ? "mul" : *op == '/' ? "div" : "mod";
-        return emit_arith(helper, left, right, nd->line);
+        return emit_arith(helper, left, right, line);
     }
     char *reg = new_reg();
-    if (strcmp(op, "+") == 0 && nd->type == TY_STR) {
-        const char *helper = "ondra_concat";
-        if (nd->a->type == TY_STR && nd->b->type == TY_INT) helper = "ondra_concat_int";
-        else if (nd->a->type == TY_INT && nd->b->type == TY_STR) helper = "ondra_concat_int_str";
-        fprintf(out, "  %s = call ptr @%s(%s %s, %s %s)\n", reg, helper,
-                llvm_type(nd->a->type), left, llvm_type(nd->b->type), right);
+    if (type == TY_STR) {
+        char *a = emit_str_of(lt, left), *b = emit_str_of(rt, right);
+        fprintf(out, "  %s = call ptr @ondra.concat(ptr %s, ptr %s)\n", reg, a, b);
+        if (lt != TY_STR) emit_release(TY_STR, a);
+        if (rt != TY_STR) emit_release(TY_STR, b);
         return reg;
     }
-    if ((strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) && nd->a->type == TY_STR) {
+    if (lt == TY_STR) {
         char *cmp = new_reg();
         fprintf(out, "  %s = call i32 @strcmp(ptr %s, ptr %s)\n", cmp, left, right);
         fprintf(out, "  %s = icmp %s i32 %s, 0\n", reg,
@@ -1276,12 +1569,19 @@ static char *emit_binary(Node *nd) {
     else if (strcmp(op, "<=") == 0) pred = "sle";
     else if (strcmp(op, ">") == 0) pred = "sgt";
     else if (strcmp(op, ">=") == 0) pred = "sge";
-    if (pred) {
-        fprintf(out, "  %s = icmp %s %s %s, %s\n", reg, pred,
-                llvm_type(nd->a->type), left, right);
-        return reg;
-    }
-    die_at(nd->line, nd->col, "internal: cannot emit operator '%s'", op);
+    if (!pred) die("internal: cannot emit operator '%s'", op);
+    fprintf(out, "  %s = icmp %s %s %s, %s\n", reg, pred, llvm_type(lt), left, right);
+    return reg;
+}
+
+static char *emit_binary(Node *nd) {
+    if (strcmp(nd->op, "&&") == 0 || strcmp(nd->op, "||") == 0) return emit_logic(nd);
+    bool own_left, own_right;
+    char *left = emit_operand(nd->a, calls_user_fn(nd->b), &own_left);
+    char *right = emit_operand(nd->b, false, &own_right);
+    char *reg = emit_op(nd->op, nd->type, nd->a->type, left, nd->b->type, right, nd->line);
+    if (own_left) emit_release(nd->a->type, left);
+    if (own_right) emit_release(nd->b->type, right);
     return reg;
 }
 
@@ -1290,10 +1590,28 @@ static char *emit_expr(Node *nd) {
         case ND_INT: return xasprintf("%lld", nd->ival);
         case ND_BOOL: return xstrdup(nd->ival ? "true" : "false");
         case ND_STR: return xasprintf("@.str%d", nd->sym);
+        case ND_LIST: {
+            char *reg = new_reg();
+            fprintf(out, "  %s = call ptr @ondra.list_new(i64 %d)\n", reg, count_list(nd->a));
+            for (Node *item = nd->a; item; item = item->next)
+                emit_push(item->type, reg, emit_expr(item));
+            return reg;
+        }
+        case ND_INDEX: {
+            bool owned;
+            char *list = emit_operand(nd->a, calls_user_fn(nd->b), &owned);
+            char *slot = emit_slot(list, emit_expr(nd->b), nd->line);
+            char *reg = new_reg();
+            fprintf(out, "  %s = load %s, ptr %s, !tbaa !4\n", reg, llvm_type(nd->type), slot);
+            emit_retain(nd->type, reg);
+            if (owned) emit_release(nd->a->type, list);
+            return reg;
+        }
         case ND_VAR: {
             char *reg = new_reg();
             fprintf(out, "  %s = load %s, ptr %%v%d\n", reg,
                     llvm_type(nd->type), nd->sym);
+            emit_retain(nd->type, reg);
             return reg;
         }
         case ND_UNARY: {
@@ -1320,47 +1638,97 @@ static void emit_loop_body(Node *body, char *on_break, char *on_continue) {
     continue_label = saved_continue;
 }
 
+/* xs[i] = value and xs[i] += value. The value runs first, then the list and
+   index are worked out, as in the reference interpreter. */
+static void emit_assign_item(Node *nd) {
+    Node *item = nd->b;
+    bool own_list;
+    char *value = emit_expr(nd->a);
+    char *list = emit_operand(item->a, calls_user_fn(item->b), &own_list);
+    char *slot = emit_slot(list, emit_expr(item->b), item->line), *old = new_reg();
+    const char *type = llvm_type(item->type);
+    fprintf(out, "  %s = load %s, ptr %s, !tbaa !4\n", old, type, slot);
+    if (strcmp(nd->op, "=") != 0) {
+        char op[2] = {nd->op[0], 0}, *right = value;
+        value = emit_op(op, item->type, item->type, old, nd->a->type, right, nd->line);
+        emit_release(nd->a->type, right);
+    }
+    fprintf(out, "  store %s %s, ptr %s, !tbaa !4\n", type, value, slot);
+    emit_release(item->type, old);
+    if (own_list) emit_release(item->a->type, list);
+}
+
+/* for x in list: like the reference, it sees items pushed during the loop. */
+static void emit_for_list(Node *nd) {
+    int id = label_counter++, var = nd->sym, counter = var + 1, held = var + 2;
+    emit_store_local(held, emit_expr(nd->a));
+    fprintf(out, "  store i64 0, ptr %%v%d\n  br label %%forcond%d\nforcond%d:\n",
+            counter, id, id);
+    char *i = new_reg(), *list = new_reg(), *n = new_reg(), *more = new_reg();
+    fprintf(out, "  %s = load i64, ptr %%v%d\n", i, counter);
+    fprintf(out, "  %s = load ptr, ptr %%v%d\n", list, held);
+    fprintf(out, "  %s = call i64 @ondra.len_list(ptr %s)\n", n, list);
+    fprintf(out, "  %s = icmp slt i64 %s, %s\n", more, i, n);
+    fprintf(out, "  br i1 %s, label %%forbody%d, label %%forend%d\nforbody%d:\n",
+            more, id, id, id);
+    char *slot = emit_slot(list, i, nd->line), *item = new_reg();
+    Type elem = curinfo->locals[var].type;
+    fprintf(out, "  %s = load %s, ptr %s, !tbaa !4\n", item, llvm_type(elem), slot);
+    emit_retain(elem, item);
+    emit_store_local(var, item);
+    terminated = false;
+    emit_loop_body(nd->b, xasprintf("forend%d", id), xasprintf("forstep%d", id));
+    if (!terminated) fprintf(out, "  br label %%forstep%d\n", id);
+    char *next = new_reg();
+    fprintf(out, "forstep%d:\n  %s = add nsw i64 %s, 1\n", id, next, i);
+    fprintf(out, "  store i64 %s, ptr %%v%d\n  br label %%forcond%d\nforend%d:\n",
+            next, counter, id, id);
+    emit_store_local(held, "null");
+    terminated = false;
+}
+
 static void emit_stmt(Node *nd) {
     if (terminated) return;
     Node *fn = curinfo->fn;
     bool is_main = strcmp(fn->name, "main") == 0;
     switch (nd->kind) {
         case ND_LET: {
-            char *value = emit_expr(nd->a);
-            fprintf(out, "  store %s %s, ptr %%v%d\n",
-                    llvm_type(nd->type), value, nd->sym);
+            emit_store_local(nd->sym, emit_expr(nd->a));
             break;
         }
         case ND_ASSIGN: {
-            char *value;
-            if (strcmp(nd->op, "=") == 0) {
-                value = emit_expr(nd->a);
-            } else {
-                Node var = *nd;
-                var.kind = ND_VAR;
-                var.type = nd->type;
-                Node bin;
-                memset(&bin, 0, sizeof(bin));
-                bin.kind = ND_BINARY;
-                bin.line = nd->line;
-                bin.col = nd->col;
-                bin.a = &var;
-                bin.b = nd->a;
-                bin.type = nd->type;
-                snprintf(bin.op, sizeof(bin.op), "%c", nd->op[0]);
-                value = emit_binary(&bin);
+            if (nd->b) {
+                emit_assign_item(nd);
+                break;
             }
-            fprintf(out, "  store %s %s, ptr %%v%d\n",
-                    llvm_type(nd->type), value, nd->sym);
+            if (strcmp(nd->op, "=") == 0) {
+                emit_store_local(nd->sym, emit_expr(nd->a));
+                break;
+            }
+            /* Read the variable first, as in `x = x + value`. */
+            char *now = new_reg(), op[2] = {nd->op[0], 0};
+            if (nd->type == TY_STR) {
+                /* Append in place when nothing else holds the string. */
+                char *right = emit_str_of(nd->a->type, emit_expr(nd->a)), *joined = new_reg();
+                fprintf(out, "  %s = load ptr, ptr %%v%d\n", now, nd->sym);
+                fprintf(out, "  %s = call ptr @ondra.append(ptr %s, ptr %s)\n", joined, now, right);
+                fprintf(out, "  store ptr %s, ptr %%v%d\n", joined, nd->sym);
+                emit_release(TY_STR, right);
+                break;
+            }
+            fprintf(out, "  %s = load i64, ptr %%v%d\n", now, nd->sym);
+            char *right = emit_expr(nd->a);
+            emit_store_local(nd->sym, emit_op(op, TY_INT, TY_INT, now, TY_INT, right, nd->line));
             break;
         }
         case ND_RETURN: {
-            if (is_main) {
-                fprintf(out, "  ret i32 0\n");
-            } else if (fn->type == TY_NONE) {
-                fprintf(out, "  ret void\n");
+            if (fn->type == TY_NONE) {
+                if (nd->a) emit_expr(nd->a);
+                emit_release_locals();
+                fprintf(out, is_main ? "  ret i32 0\n" : "  ret void\n");
             } else {
                 char *value = emit_expr(nd->a);
+                emit_release_locals();
                 fprintf(out, "  ret %s %s\n", llvm_type(fn->type), value);
             }
             terminated = true;
@@ -1400,6 +1768,10 @@ static void emit_stmt(Node *nd) {
             break;
         }
         case ND_FOR: {
+            if (!nd->c) {
+                emit_for_list(nd);
+                break;
+            }
             int id = label_counter++, var = nd->sym, counter = var + 1, end = var + 2;
             char *from = emit_expr(nd->a);
             char *to = emit_expr(nd->c);
@@ -1435,12 +1807,12 @@ static void emit_stmt(Node *nd) {
             char *ok = emit_expr(nd->a);
             fprintf(out, "  br i1 %s, label %%assertok%d, label %%assertbad%d\n", ok, id, id);
             fprintf(out, "assertbad%d:\n", id);
-            fprintf(out, "  call void @ondra_trap(ptr @.trap_assert, i32 %d)\n", nd->line);
+            fprintf(out, "  call void @ondra.trap(ptr @.trap_assert, i32 %d)\n", nd->line);
             fprintf(out, "  unreachable\nassertok%d:\n", id);
             break;
         }
         case ND_EXPR:
-            emit_expr(nd->a);
+            emit_release(nd->a->type, emit_expr(nd->a));
             break;
         default:
             die_at(nd->line, nd->col, "internal: cannot emit this statement");
@@ -1471,16 +1843,21 @@ static void emit_fn(FnInfo *info) {
     }
     for (int i = 0; i < info->nlocals; i++)
         fprintf(out, "  %%v%d = alloca %s\n", i, llvm_type(info->locals[i].type));
+    for (int i = 0; i < info->nlocals; i++)
+        if (info->locals[i].owned) fprintf(out, "  store ptr null, ptr %%v%d\n", i);
     int i = 0;
-    for (Node *p = fn->a; p; p = p->next, i++)
+    for (Node *p = fn->a; p; p = p->next, i++) {
         fprintf(out, "  store %s %%arg%d, ptr %%v%d\n", llvm_type(p->type), i, i);
+        if (info->locals[i].owned) emit_retain(p->type, xasprintf("%%arg%d", i));
+    }
     emit_block(fn->b);
     if (!terminated) {
-        if (is_main) fprintf(out, "  ret i32 0\n");
-        else if (fn->type == TY_NONE) fprintf(out, "  ret void\n");
-        else if (fn->type == TY_INT) fprintf(out, "  ret i64 0\n");
-        else if (fn->type == TY_BOOL) fprintf(out, "  ret i1 false\n");
-        else fprintf(out, "  ret ptr @.empty_str\n");
+        if (fn->type == TY_NONE) {
+            emit_release_locals();
+            fprintf(out, is_main ? "  ret i32 0\n" : "  ret void\n");
+        } else {
+            fprintf(out, "  unreachable\n");  /* always_returns() proved it */
+        }
     }
     fprintf(out, "}\n\n");
 }
@@ -1492,7 +1869,7 @@ static void emit_checked_math(void) {
         "declare i32 @fflush(ptr)\n"
         "declare i32 @dprintf(i32, ptr, ...)\n"
         "declare void @exit(i32) noreturn\n"
-        "define internal void @ondra_trap(ptr %%msg, i32 %%line) noreturn cold noinline {\n"
+        "define internal void @ondra.trap(ptr %%msg, i32 %%line) noreturn cold noinline {\n"
         "  %%a = call i32 @fflush(ptr null)\n"
         "  %%b = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @.trap_fmt, ptr @.source_name, i32 %%line, ptr %%msg)\n"
         "  call void @exit(i32 1)\n"
@@ -1502,13 +1879,13 @@ static void emit_checked_math(void) {
     for (int i = 0; i < 3; i++)
         fprintf(out,
             "declare {i64, i1} @llvm.s%s.with.overflow.i64(i64, i64)\n"
-            "define internal i64 @ondra_%s(i64 %%a, i64 %%b, i32 %%line) alwaysinline {\n"
+            "define internal i64 @ondra.%s(i64 %%a, i64 %%b, i32 %%line) alwaysinline {\n"
             "  %%p = call {i64, i1} @llvm.s%s.with.overflow.i64(i64 %%a, i64 %%b)\n"
             "  %%v = extractvalue {i64, i1} %%p, 0\n"
             "  %%o = extractvalue {i64, i1} %%p, 1\n"
             "  br i1 %%o, label %%bad, label %%ok\n"
             "bad:\n"
-            "  call void @ondra_trap(ptr @.trap_overflow, i32 %%line)\n"
+            "  call void @ondra.trap(ptr @.trap_overflow, i32 %%line)\n"
             "  unreachable\n"
             "ok:\n"
             "  ret i64 %%v\n"
@@ -1517,11 +1894,11 @@ static void emit_checked_math(void) {
        instruction itself is undefined for the smallest int. */
     for (int i = 0; i < 2; i++)
         fprintf(out,
-            "define internal i64 @ondra_%s(i64 %%a, i64 %%b, i32 %%line) alwaysinline {\n"
+            "define internal i64 @ondra.%s(i64 %%a, i64 %%b, i32 %%line) alwaysinline {\n"
             "  %%z = icmp eq i64 %%b, 0\n"
             "  br i1 %%z, label %%bad, label %%nonzero\n"
             "bad:\n"
-            "  call void @ondra_trap(ptr @.trap_div, i32 %%line)\n"
+            "  call void @ondra.trap(ptr @.trap_div, i32 %%line)\n"
             "  unreachable\n"
             "nonzero:\n"
             "  %%m = icmp eq i64 %%b, -1\n"
@@ -1533,8 +1910,272 @@ static void emit_checked_math(void) {
             "  %%v = %s i64 %%a, %%b\n"
             "  ret i64 %%v\n"
             "}\n\n", i ? "mod" : "div",
-            i ? "add i64 0, 0" : "call i64 @ondra_sub(i64 0, i64 %a, i32 %line)",
+            i ? "add i64 0, 0" : "call i64 @ondra.sub(i64 0, i64 %a, i32 %line)",
             i ? "srem" : "sdiv");
+}
+
+/* Strings and lists. Counts are freed the moment the last holder lets go, so
+   there is no garbage collector. List types nest to a fixed depth, so a list
+   can never contain itself and counting cannot miss anything. */
+static void emit_heap_runtime(void) {
+    fputs(
+        "declare ptr @realloc(ptr, i64)\n"
+        "declare void @free(ptr)\n"
+        "declare ptr @memcpy(ptr, ptr, i64)\n"
+        /* headers and list items never overlap; saying so keeps loops fast */
+        "!0 = !{!\"ondra\"}\n"
+        "!1 = !{!\"header\", !0}\n"
+        "!2 = !{!\"item\", !0}\n"
+        "!3 = !{!1, !1, i64 0}\n"
+        "!4 = !{!2, !2, i64 0}\n\n"
+        "define internal ptr @ondra.alloc(ptr %old, i64 %size) {\n"
+        "  %p = call ptr @realloc(ptr %old, i64 %size)\n"
+        "  %bad = icmp eq ptr %p, null\n"
+        "  br i1 %bad, label %oom, label %ok\n"
+        "oom:\n"
+        "  call void @ondra.trap(ptr @.trap_memory, i32 0)\n"
+        "  unreachable\n"
+        "ok:\n"
+        "  ret ptr %p\n"
+        "}\n\n"
+        /* str: header {count, length, capacity} just before the bytes */
+        "define internal ptr @ondra.str_new(i64 %len, i64 %cap) {\n"
+        "  %size = add i64 %cap, 25\n"
+        "  %h = call ptr @ondra.alloc(ptr null, i64 %size)\n"
+        "  store i64 1, ptr %h, !tbaa !3\n"
+        "  %lp = getelementptr i8, ptr %h, i64 8\n"
+        "  store i64 %len, ptr %lp, !tbaa !3\n"
+        "  %cp = getelementptr i8, ptr %h, i64 16\n"
+        "  store i64 %cap, ptr %cp, !tbaa !3\n"
+        "  %s = getelementptr i8, ptr %h, i64 24\n"
+        "  %e = getelementptr i8, ptr %s, i64 %len\n"
+        "  store i8 0, ptr %e\n"
+        "  ret ptr %s\n"
+        "}\n\n"
+        "define internal void @ondra.retain_str(ptr %s) alwaysinline {\n"
+        "  %h = getelementptr i8, ptr %s, i64 -24\n"
+        "  %n = load i64, ptr %h, !tbaa !3\n"
+        "  %counted = icmp sgt i64 %n, 0\n"
+        "  br i1 %counted, label %add, label %done\n"
+        "add:\n"
+        "  %m = add i64 %n, 1\n"
+        "  store i64 %m, ptr %h, !tbaa !3\n"
+        "  br label %done\n"
+        "done:\n"
+        "  ret void\n"
+        "}\n\n"
+        "define internal void @ondra.release_str(ptr %s) {\n"
+        "  %none = icmp eq ptr %s, null\n"
+        "  br i1 %none, label %done, label %look\n"
+        "look:\n"
+        "  %h = getelementptr i8, ptr %s, i64 -24\n"
+        "  %n = load i64, ptr %h, !tbaa !3\n"
+        "  %counted = icmp sgt i64 %n, 0\n"
+        "  br i1 %counted, label %sub, label %done\n"
+        "sub:\n"
+        "  %last = icmp eq i64 %n, 1\n"
+        "  br i1 %last, label %drop, label %keep\n"
+        "drop:\n"
+        "  call void @free(ptr %h)\n"
+        "  ret void\n"
+        "keep:\n"
+        "  %m = sub i64 %n, 1\n"
+        "  store i64 %m, ptr %h, !tbaa !3\n"
+        "  br label %done\n"
+        "done:\n"
+        "  ret void\n"
+        "}\n\n"
+        "define internal i64 @ondra.str_bytes(ptr %s) alwaysinline {\n"
+        "  %p = getelementptr i8, ptr %s, i64 -16\n"
+        "  %n = load i64, ptr %p, !tbaa !3\n"
+        "  ret i64 %n\n"
+        "}\n\n"
+        "define internal ptr @ondra.join(ptr %a, i64 %la, ptr %b, i64 %lb, i64 %cap) {\n"
+        "  %len = add i64 %la, %lb\n"
+        "  %s = call ptr @ondra.str_new(i64 %len, i64 %cap)\n"
+        "  %x = call ptr @memcpy(ptr %s, ptr %a, i64 %la)\n"
+        "  %t = getelementptr i8, ptr %s, i64 %la\n"
+        "  %y = call ptr @memcpy(ptr %t, ptr %b, i64 %lb)\n"
+        "  ret ptr %s\n"
+        "}\n\n"
+        "define internal ptr @ondra.concat(ptr %a, ptr %b) {\n"
+        "  %la = call i64 @ondra.str_bytes(ptr %a)\n"
+        "  %lb = call i64 @ondra.str_bytes(ptr %b)\n"
+        "  %len = add i64 %la, %lb\n"
+        "  %s = call ptr @ondra.join(ptr %a, i64 %la, ptr %b, i64 %lb, i64 %len)\n"
+        "  ret ptr %s\n"
+        "}\n\n"
+        /* a is owned and replaced by the result; b is only read */
+        "define internal ptr @ondra.append(ptr %a, ptr %b) {\n"
+        "  %la = call i64 @ondra.str_bytes(ptr %a)\n"
+        "  %lb = call i64 @ondra.str_bytes(ptr %b)\n"
+        "  %len = add i64 %la, %lb\n"
+        "  %h = getelementptr i8, ptr %a, i64 -24\n"
+        "  %n = load i64, ptr %h, !tbaa !3\n"
+        "  %cp = getelementptr i8, ptr %a, i64 -8\n"
+        "  %cap = load i64, ptr %cp, !tbaa !3\n"
+        "  %mine = icmp eq i64 %n, 1\n"
+        "  %fits = icmp sle i64 %len, %cap\n"
+        "  %inplace = and i1 %mine, %fits\n"
+        "  br i1 %inplace, label %fast, label %slow\n"
+        "fast:\n"
+        "  %t = getelementptr i8, ptr %a, i64 %la\n"
+        "  %y = call ptr @memcpy(ptr %t, ptr %b, i64 %lb)\n"
+        "  %e = getelementptr i8, ptr %a, i64 %len\n"
+        "  store i8 0, ptr %e\n"
+        "  %lp = getelementptr i8, ptr %a, i64 -16\n"
+        "  store i64 %len, ptr %lp, !tbaa !3\n"
+        "  ret ptr %a\n"
+        "slow:\n"
+        "  %room = mul i64 %len, 2\n"
+        "  %s = call ptr @ondra.join(ptr %a, i64 %la, ptr %b, i64 %lb, i64 %room)\n"
+        "  call void @ondra.release_str(ptr %a)\n"
+        "  ret ptr %s\n"
+        "}\n\n"
+        "define internal ptr @ondra.str_int(i64 %v) {\n"
+        "  %s = call ptr @ondra.str_new(i64 0, i64 24)\n"
+        "  %n = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %s, i64 25, ptr @.fmt_num, i64 %v)\n"
+        "  %len = sext i32 %n to i64\n"
+        "  %lp = getelementptr i8, ptr %s, i64 -16\n"
+        "  store i64 %len, ptr %lp, !tbaa !3\n"
+        "  ret ptr %s\n"
+        "}\n\n"
+        /* characters, not bytes: skip UTF-8 continuation bytes */
+        "define internal i64 @ondra.len_str(ptr %s) {\n"
+        "entry:\n"
+        "  %bytes = call i64 @ondra.str_bytes(ptr %s)\n"
+        "  br label %loop\n"
+        "loop:\n"
+        "  %i = phi i64 [0, %entry], [%i2, %body]\n"
+        "  %n = phi i64 [0, %entry], [%n2, %body]\n"
+        "  %more = icmp slt i64 %i, %bytes\n"
+        "  br i1 %more, label %body, label %done\n"
+        "body:\n"
+        "  %p = getelementptr i8, ptr %s, i64 %i\n"
+        "  %c = load i8, ptr %p\n"
+        "  %top = and i8 %c, -64\n"
+        "  %starts = icmp ne i8 %top, -128\n"
+        "  %one = zext i1 %starts to i64\n"
+        "  %n2 = add i64 %n, %one\n"
+        "  %i2 = add i64 %i, 1\n"
+        "  br label %loop\n"
+        "done:\n"
+        "  ret i64 %n\n"
+        "}\n\n"
+        /* list: {count, length, capacity, items}; every item takes 8 bytes */
+        "define internal ptr @ondra.list_new(i64 %cap) {\n"
+        "  %l = call ptr @ondra.alloc(ptr null, i64 32)\n"
+        "  store i64 1, ptr %l, !tbaa !3\n"
+        "  %lp = getelementptr i8, ptr %l, i64 8\n"
+        "  store i64 0, ptr %lp, !tbaa !3\n"
+        "  %cp = getelementptr i8, ptr %l, i64 16\n"
+        "  store i64 %cap, ptr %cp, !tbaa !3\n"
+        "  %dp = getelementptr i8, ptr %l, i64 24\n"
+        "  store ptr null, ptr %dp, !tbaa !3\n"
+        "  %empty = icmp eq i64 %cap, 0\n"
+        "  br i1 %empty, label %done, label %room\n"
+        "room:\n"
+        "  %size = mul i64 %cap, 8\n"
+        "  %d = call ptr @ondra.alloc(ptr null, i64 %size)\n"
+        "  store ptr %d, ptr %dp, !tbaa !3\n"
+        "  br label %done\n"
+        "done:\n"
+        "  ret ptr %l\n"
+        "}\n\n"
+        "define internal void @ondra.retain_list(ptr %l) alwaysinline {\n"
+        "  %n = load i64, ptr %l, !tbaa !3\n"
+        "  %m = add i64 %n, 1\n"
+        "  store i64 %m, ptr %l, !tbaa !3\n"
+        "  ret void\n"
+        "}\n\n"
+        "define internal i64 @ondra.len_list(ptr %l) alwaysinline {\n"
+        "  %lp = getelementptr i8, ptr %l, i64 8\n"
+        "  %n = load i64, ptr %lp, !tbaa !3\n"
+        "  ret i64 %n\n"
+        "}\n\n"
+        /* unsigned compare: a negative index is out of range too */
+        "define internal ptr @ondra.slot(ptr %l, i64 %i, i32 %line) alwaysinline {\n"
+        "  %n = call i64 @ondra.len_list(ptr %l)\n"
+        "  %ok = icmp ult i64 %i, %n\n"
+        "  br i1 %ok, label %good, label %bad\n"
+        "bad:\n"
+        "  call void @ondra.trap(ptr @.trap_index, i32 %line)\n"
+        "  unreachable\n"
+        "good:\n"
+        "  %dp = getelementptr i8, ptr %l, i64 24\n"
+        "  %d = load ptr, ptr %dp, !tbaa !3\n"
+        "  %s = getelementptr i64, ptr %d, i64 %i\n"
+        "  ret ptr %s\n"
+        "}\n\n"
+        "define internal void @ondra.more_room(ptr %l) noinline {\n"
+        "  %cp = getelementptr i8, ptr %l, i64 16\n"
+        "  %cap = load i64, ptr %cp, !tbaa !3\n"
+        "  %twice = mul i64 %cap, 2\n"
+        "  %small = icmp slt i64 %twice, 4\n"
+        "  %new = select i1 %small, i64 4, i64 %twice\n"
+        "  %dp = getelementptr i8, ptr %l, i64 24\n"
+        "  %d = load ptr, ptr %dp, !tbaa !3\n"
+        "  %size = mul i64 %new, 8\n"
+        "  %d2 = call ptr @ondra.alloc(ptr %d, i64 %size)\n"
+        "  store ptr %d2, ptr %dp, !tbaa !3\n"
+        "  store i64 %new, ptr %cp, !tbaa !3\n"
+        "  ret void\n"
+        "}\n\n"
+        /* makes the list one longer and returns the new, unset slot */
+        "define internal ptr @ondra.grow(ptr %l) alwaysinline {\n"
+        "  %lp = getelementptr i8, ptr %l, i64 8\n"
+        "  %n = load i64, ptr %lp, !tbaa !3\n"
+        "  %cp = getelementptr i8, ptr %l, i64 16\n"
+        "  %cap = load i64, ptr %cp, !tbaa !3\n"
+        "  %full = icmp eq i64 %n, %cap\n"
+        "  br i1 %full, label %more, label %ok\n"
+        "more:\n"
+        "  call void @ondra.more_room(ptr %l)\n"
+        "  br label %ok\n"
+        "ok:\n"
+        "  %m = add i64 %n, 1\n"
+        "  store i64 %m, ptr %lp, !tbaa !3\n"
+        "  %dp = getelementptr i8, ptr %l, i64 24\n"
+        "  %d = load ptr, ptr %dp, !tbaa !3\n"
+        "  %s = getelementptr i64, ptr %d, i64 %n\n"
+        "  ret ptr %s\n"
+        "}\n\n", out);
+    for (int i = 0; i < nlist_types; i++) {
+        fprintf(out,
+            "define internal void @ondra.release_list%d(ptr %%l) {\n"
+            "  %%none = icmp eq ptr %%l, null\n"
+            "  br i1 %%none, label %%done, label %%look\n"
+            "look:\n"
+            "  %%n = load i64, ptr %%l, !tbaa !3\n"
+            "  %%m = sub i64 %%n, 1\n"
+            "  store i64 %%m, ptr %%l, !tbaa !3\n"
+            "  %%last = icmp eq i64 %%m, 0\n"
+            "  br i1 %%last, label %%drop, label %%done\n"
+            "drop:\n"
+            "  %%dp = getelementptr i8, ptr %%l, i64 24\n"
+            "  %%d = load ptr, ptr %%dp, !tbaa !3\n", i);
+        if (is_managed(list_elems[i])) {
+            fprintf(out,
+                "  %%len = call i64 @ondra.len_list(ptr %%l)\n"
+                "  br label %%loop\n"
+                "loop:\n"
+                "  %%i = phi i64 [0, %%drop], [%%i2, %%body]\n"
+                "  %%more = icmp slt i64 %%i, %%len\n"
+                "  br i1 %%more, label %%body, label %%gone\n"
+                "body:\n"
+                "  %%s = getelementptr i64, ptr %%d, i64 %%i\n"
+                "  %%x = load ptr, ptr %%s, !tbaa !4\n");
+            emit_release(list_elems[i], "%x");
+            fprintf(out, "  %%i2 = add i64 %%i, 1\n  br label %%loop\ngone:\n");
+        }
+        fprintf(out,
+            "  call void @free(ptr %%d)\n"
+            "  call void @free(ptr %%l)\n"
+            "  br label %%done\n"
+            "done:\n"
+            "  ret void\n"
+            "}\n\n");
+    }
 }
 
 /* `ondrac test`: main(argc) runs test number argc - 1, so each test gets a
@@ -1570,55 +2211,25 @@ static void emit_program(Node *program, FILE *dest) {
     fprintf(out, "target triple = \"x86_64-unknown-linux-gnu\"\n");
 #endif
     fprintf(out, "declare i32 @printf(ptr, ...)\n");
-    fprintf(out, "declare ptr @malloc(i64)\n");
-    fprintf(out, "declare i64 @strlen(ptr)\n");
     fprintf(out, "declare i32 @snprintf(ptr, i64, ptr, ...)\n");
     fprintf(out, "declare i32 @strcmp(ptr, ptr)\n\n");
     fprintf(out, "@.fmt_int = private unnamed_addr constant [6 x i8] c\"%%lld\\0A\\00\"\n");
     fprintf(out, "@.fmt_str = private unnamed_addr constant [4 x i8] c\"%%s\\0A\\00\"\n");
-    fprintf(out, "@.fmt_ss = private unnamed_addr constant [5 x i8] c\"%%s%%s\\00\"\n");
-    fprintf(out, "@.fmt_si = private unnamed_addr constant [7 x i8] c\"%%s%%lld\\00\"\n");
-    fprintf(out, "@.fmt_is = private unnamed_addr constant [7 x i8] c\"%%lld%%s\\00\"\n");
-    fprintf(out, "@.true_str = private unnamed_addr constant [5 x i8] c\"true\\00\"\n");
-    fprintf(out, "@.false_str = private unnamed_addr constant [6 x i8] c\"false\\00\"\n");
-    fprintf(out, "@.empty_str = private unnamed_addr constant [1 x i8] c\"\\00\"\n");
+    emit_message("fmt_num", "%lld");
+    emit_str_object("true_str", "true");
+    emit_str_object("false_str", "false");
     for (int i = 0; i < nstrings; i++)
-        emit_string_global(i, string_literals[i]->str);
+        emit_str_object(xasprintf("str%d", i), string_literals[i]->str);
     emit_message("trap_fmt", "%s:%d: error: %s\n");
     emit_message("trap_overflow", "integer overflow");
     emit_message("trap_div", "division by zero");
+    emit_message("trap_index", "list index out of range");
+    emit_message("trap_memory", "out of memory");
     emit_message("trap_assert", "assertion failed");
     emit_message("source_name", source_name);
     fprintf(out, "\n");
     emit_checked_math();
-    /* runtime helpers (string concatenation; leaks for now, see DESIGN.md) */
-    fprintf(out,
-        "define ptr @ondra_concat(ptr %%a, ptr %%b) {\n"
-        "entry:\n"
-        "  %%la = call i64 @strlen(ptr %%a)\n"
-        "  %%lb = call i64 @strlen(ptr %%b)\n"
-        "  %%tmp = add i64 %%la, %%lb\n"
-        "  %%size = add i64 %%tmp, 1\n"
-        "  %%buf = call ptr @malloc(i64 %%size)\n"
-        "  %%ignored = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %%buf, i64 %%size, ptr @.fmt_ss, ptr %%a, ptr %%b)\n"
-        "  ret ptr %%buf\n"
-        "}\n\n"
-        "define ptr @ondra_concat_int(ptr %%a, i64 %%b) {\n"
-        "entry:\n"
-        "  %%la = call i64 @strlen(ptr %%a)\n"
-        "  %%size = add i64 %%la, 32\n"
-        "  %%buf = call ptr @malloc(i64 %%size)\n"
-        "  %%ignored = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %%buf, i64 %%size, ptr @.fmt_si, ptr %%a, i64 %%b)\n"
-        "  ret ptr %%buf\n"
-        "}\n\n"
-        "define ptr @ondra_concat_int_str(i64 %%a, ptr %%b) {\n"
-        "entry:\n"
-        "  %%lb = call i64 @strlen(ptr %%b)\n"
-        "  %%size = add i64 %%lb, 32\n"
-        "  %%buf = call ptr @malloc(i64 %%size)\n"
-        "  %%ignored = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %%buf, i64 %%size, ptr @.fmt_is, i64 %%a, ptr %%b)\n"
-        "  ret ptr %%buf\n"
-        "}\n\n");
+    emit_heap_runtime();
     for (int i = 0; i < nfninfos; i++) {
         bool is_main = strcmp(fninfos[i].fn->name, "main") == 0;
         if (test_mode ? !is_main : !fninfos[i].fn->is_test)
@@ -1666,6 +2277,7 @@ static void usage(void) {
         "ondrac %s - the Ondra compiler\n"
         "usage:\n"
         "  ondrac build <file.ondra> [-o <output>] [--emit-llvm <file.ll>]\n"
+        "  ondrac run <file.ondra>\n"
         "  ondrac check <file.ondra>\n"
         "  ondrac test <file.ondra>\n"
         "  ondrac emit-llvm <file.ondra> [-o <file.ll>]\n"
@@ -1716,8 +2328,9 @@ int main(int argc, char **argv) {
     bool is_check = strcmp(command, "check") == 0;
     bool is_emit = strcmp(command, "emit-llvm") == 0;
     test_mode = strcmp(command, "test") == 0;
+    bool is_run = strcmp(command, "run") == 0;
     source_name = input;
-    if (!is_build && !is_check && !is_emit && !test_mode) {
+    if (!is_build && !is_run && !is_check && !is_emit && !test_mode) {
         usage();
         return 1;
     }
@@ -1725,7 +2338,7 @@ int main(int argc, char **argv) {
     char *source = read_file(input);
     lex(source);
     Node *program = parse_program();
-    check_program(program, is_build);
+    check_program(program, is_build || is_run);
 
     if (is_check) {
         for (int i = 0; i < nfninfos; i++) {
@@ -1750,11 +2363,11 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    /* build/test: emit LLVM IR, then clang -O2 to a native executable */
-    char test_dir[] = "/tmp/ondratestXXXXXX";
-    if (test_mode) {
+    /* build/run/test: emit LLVM IR, then clang -O2 to a native executable */
+    char test_dir[] = "/tmp/ondrarunXXXXXX";
+    if (test_mode || is_run) {
         if (!mkdtemp(test_dir)) die("cannot create a temporary folder");
-        output = xasprintf("%s/tests", test_dir);
+        output = xasprintf("%s/program", test_dir);
     }
     if (!output) {
         const char *base = strrchr(input, '/');
@@ -1793,11 +2406,13 @@ int main(int argc, char **argv) {
                           shell_quote(output));
     int rc = system(cmd);
     if (!keep_ir) unlink(ir_path);
-    if (test_mode) {
-        int code = rc == 0 ? run_tests(output) : 1;
+    if (test_mode || is_run) {
+        int code = 1;
+        if (rc == 0 && test_mode) code = run_tests(output);
+        else if (rc == 0) code = system(shell_quote(output)) == 0 ? 0 : 1;
         unlink(output);
         rmdir(test_dir);
-        if (rc != 0) die("clang failed to build the tests");
+        if (rc != 0) die("clang failed to build the program");
         return code;
     }
     if (rc != 0) die("clang failed to build %s", output);

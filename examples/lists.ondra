@@ -1,0 +1,36 @@
+// Lists: growing, looping, sorting in place, and lists of text.
+fn sort(xs: list[int]) -> none {
+  for i in range(1, len(xs)) {
+    let value = xs[i]
+    let j = i
+    while j > 0 && xs[j - 1] > value {
+      xs[j] = xs[j - 1]
+      j -= 1
+    }
+    xs[j] = value
+  }
+}
+
+fn join(words: list[str], gap: str) -> str {
+  let out = ""
+  for w in words {
+    if len(out) > 0 { out += gap }
+    out += w
+  }
+  return out
+}
+
+test "sort" {
+  let xs = [3, 1, 2]
+  sort(xs)
+  assert xs[0] == 1 && xs[1] == 2 && xs[2] == 3
+}
+
+fn main() {
+  let scores = [42, 7, 99, 15]
+  push(scores, 23)
+  sort(scores)
+  let words: list[str] = []
+  for s in scores { push(words, str(s)) }
+  print("sorted: " + join(words, ", "))
+}

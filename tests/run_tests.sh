@@ -148,6 +148,71 @@ fn main() {
   for i in range(5, 5) { print("never") }
 }' "36"
 
+expect_check_error "wrong item type" 'fn main() { let xs = [1, "a"] }' "this list holds int"
+expect_check_error "empty list without a type" 'fn main() { let xs = [] }' "needs a type"
+expect_check_error "push wrong type" 'fn main() { let xs = [1] push(xs, "a") }' "cannot push str onto list"
+expect_check_error "unknown type" 'fn f(x: strng) -> none { return } fn main() { }' "unknown type 'strng'"
+expect_check_error "redefining a built-in" 'fn len(x: int) -> int { return x } fn main() { }' "built in"
+expect_check_error "no_alloc push through a helper" '
+fn add(xs: list[int]) -> none { push(xs, 1) }
+@no_alloc
+fn f(xs: list[int]) -> none { add(xs) }
+fn main() { f([1]) }
+' "which allocates"
+expect_run "list index out of range" '
+fn main() {
+  let xs = [1, 2]
+  print(xs[1])
+  print(xs[0 - 1])
+}' "2
+run.ondra:5: error: list index out of range"
+
+# Lists and strings: a program that shares, replaces and drops values in every
+# way the language allows, checked for wrong answers and memory errors.
+./ondrac build tests/memory.ondra -o "$TMP/memory" >/dev/null
+"$TMP/memory" > "$TMP/out" || fail "memory.ondra did not run"
+diff tests/memory.expected "$TMP/out" >&2 || fail "memory.ondra: wrong output"
+echo "ok: lists and strings"
+./ondrac emit-llvm tests/memory.ondra | sed -E 's/^(define .*[^{])\{$/\1 sanitize_address {/' > "$TMP/asan.ll"
+if ${CC:-clang} -Wno-override-module -O1 -fsanitize=address "$TMP/asan.ll" -o "$TMP/asan" 2>/dev/null; then
+  "$TMP/asan" > "$TMP/out" 2>&1 || fail "memory error: $(head -20 "$TMP/out")"
+  echo "ok: no invalid memory use (address sanitizer)"
+fi
+if command -v leaks >/dev/null 2>&1; then
+  leaks --atExit -- "$TMP/memory" 2>&1 | grep -q " 0 leaks for" || fail "memory.ondra leaks"
+  echo "ok: no leaks"
+fi
+
+for name in alloc append concat grow join list_new more_room release_str retain_list slot str_new trap add div main_ exit printf; do
+  printf 'fn %s(n: int) -> int { return n + 1 }\n' "$name"
+done > "$TMP/names.ondra"
+echo 'fn main() { let xs = ["a"] push(xs, "b" + slot(add(1))) print(xs[1]) }' >> "$TMP/names.ondra"
+[ "$(./ondrac run "$TMP/names.ondra" 2>&1)" = "b3" ] || fail "user names clash with the runtime"
+echo "ok: user names never clash with the runtime"
+
+for src in examples/*.ondra; do
+  ./ondrac test "$src" >/dev/null 2>&1 || fail "tests in $src"
+done
+echo "ok: tests in examples"
+
+[ "$(./ondrac run examples/hello.ondra | head -1)" = "Hello from Ondra" ] || fail "ondrac run"
+echo "ok: ondrac run"
+
+# Every complete program in the guide must compile and print what it says.
+awk -v dir="$TMP" '
+  /^```ondra$/ { n++; f = dir "/guide" n ".ondra"; next }
+  /^```output$/ { f = dir "/guide" n ".want"; next }
+  /^```/ { if (f) close(f); f = ""; next }
+  f { print > f }' GUIDE.md
+for src in "$TMP"/guide*.ondra; do
+  want="${src%.ondra}.want"
+  [ -f "$want" ] || fail "GUIDE.md: $(basename "$src") has no expected output"
+  ./ondrac run "$src" > "$TMP/out" 2>&1 || fail "GUIDE.md: $(cat "$TMP/out")"
+  diff "$want" "$TMP/out" >&2 || fail "GUIDE.md: $(basename "$src") prints something else"
+  ./ondrac test "$src" >/dev/null || fail "GUIDE.md: tests in $(basename "$src")"
+done
+echo "ok: every example in GUIDE.md"
+
 printf '%s\n' 'fn double(n: int) -> int { return n * 2 }
 test "doubles" { assert double(4) == 8 }
 test "is wrong" { assert double(4) == 9 }

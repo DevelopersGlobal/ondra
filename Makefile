@@ -15,7 +15,17 @@ examples: ondrac
 	./fib
 	./sum_to
 
+PREFIX ?= $(HOME)/.local
+
+# Puts ondrac on your PATH: make install (or make install PREFIX=/usr/local)
+install: ondrac
+	mkdir -p "$(PREFIX)/bin"
+	cp ondrac "$(PREFIX)/bin/ondrac"
+	@echo "Installed $(PREFIX)/bin/ondrac"
+	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; \
+	  *) echo "Now add it to your PATH: echo 'export PATH=\"$(PREFIX)/bin:\$$PATH\"' >> ~/.zshrc, then open a new terminal" ;; esac
+
 clean:
 	rm -f ondrac hello fib sum_to *.ll
 
-.PHONY: test examples clean
+.PHONY: test examples install clean
