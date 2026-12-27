@@ -212,12 +212,13 @@ done
 echo "ok: tests in examples and games"
 
 echo '@export fn mul(a: int, b: int) -> int { return a * b }' > "$TMP/mul.ondra"
-if command -v node >/dev/null 2>&1 && ./ondrac build "$TMP/mul.ondra" --target wasm -o "$TMP/mul.wasm" >/dev/null 2>&1; then
+if command -v node >/dev/null 2>&1 && ./ondrac build "$TMP/mul.ondra" --target wasm -o "$TMP/mul.wasm" >"$TMP/web.log" 2>&1; then
   ./ondrac build tests/memory.ondra --target wasm -o "$TMP/memory.wasm" >/dev/null
   node tests/web.mjs "$TMP/memory.wasm" "$TMP/mul.wasm" >/dev/null || fail "browser build"
   echo "ok: browser build matches the native one"
 else
   echo "skipped: browser build (needs node and wasm-ld)"
+  head -5 "$TMP/web.log" 2>/dev/null || true
 fi
 
 [ "$(./ondrac run examples/hello.ondra | head -1)" = "Hello from Ondra" ] || fail "ondrac run"
