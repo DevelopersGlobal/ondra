@@ -774,6 +774,71 @@ static FnInfo *find_fn(const char *name) {
     return NULL;
 }
 
+/* Only suggest a unique nearby name. Short names allow one edit, longer
+   names two, so unrelated identifiers do not clutter the diagnostic. */
+typedef struct {
+    const char *name, *best;
+    size_t distance;
+    bool tied;
+} NameHint;
+
+static size_t edit_distance(const char *a, const char *b) {
+    size_t na = strlen(a), nb = strlen(b);
+    size_t *row = xmalloc((nb + 1) * sizeof(*row));
+    for (size_t j = 0; j <= nb; j++) row[j] = j;
+    for (size_t i = 1; i <= na; i++) {
+        size_t prev = row[0];
+        row[0] = i;
+        for (size_t j = 1; j <= nb; j++) {
+            size_t old = row[j];
+            size_t change = prev + (a[i - 1] != b[j - 1]);
+            size_t insert = row[j - 1] + 1, erase = old + 1;
+            row[j] = change < insert ? change : insert;
+            if (erase < row[j]) row[j] = erase;
+            prev = old;
+        }
+    }
+    size_t result = row[nb];
+    free(row);
+    return result;
+}
+
+static void consider_hint(NameHint *hint, const char *candidate) {
+    size_t n = strlen(hint->name), m = strlen(candidate);
+    size_t limit = n < 5 || m < 5 ? 1 : 2;
+    size_t delta = n > m ? n - m : m - n;
+    if (n < 2 || m < 2 || delta > limit) return;
+    size_t distance = edit_distance(hint->name, candidate);
+    if (distance > limit) return;
+    if (!hint->best || distance < hint->distance) {
+        hint->best = candidate;
+        hint->distance = distance;
+        hint->tied = false;
+    } else if (distance == hint->distance && strcmp(hint->best, candidate) != 0) {
+        hint->tied = true;
+    }
+}
+
+static const char *function_hint(const char *name) {
+    NameHint hint = {.name = name};
+    static const char *builtins[] = {"len", "str", "push", "print", "min", "max", "abs"};
+    for (size_t i = 0; i < sizeof(builtins) / sizeof(*builtins); i++)
+        consider_hint(&hint, builtins[i]);
+    for (int i = 0; i < nfninfos; i++) {
+        Node *fn = fninfos[i].fn;
+        if (!fn->is_test && strcmp(fn->name, "main") != 0)
+            consider_hint(&hint, fn->name);
+    }
+    return hint.tied ? NULL : hint.best;
+}
+
+static const char *local_hint(const char *name) {
+    NameHint hint = {.name = name};
+    for (int i = 0; i < curinfo->nvisible; i++)
+        consider_hint(&hint, curinfo->locals[curinfo->visible[i]].name);
+    return hint.tied ? NULL : hint.best;
+}
+
 static int add_local(const char *name, Type type) {
     if (curinfo->nlocals == curinfo->caplocals) {
         curinfo->caplocals = curinfo->caplocals ? curinfo->caplocals * 2 : 16;
@@ -909,8 +974,13 @@ static Type check_call(Node *nd) {
         return nd->type = TY_INT;
     }
     FnInfo *callee = find_fn(nd->name);
-    if (!callee)
+    if (!callee) {
+        const char *hint = function_hint(nd->name);
+        if (hint)
+            die_at(nd->line, nd->col, "unknown function '%s', did you mean '%s'?",
+                   nd->name, hint);
         die_at(nd->line, nd->col, "unknown function '%s'", nd->name);
+    }
     if (strcmp(nd->name, "main") == 0)
         die_at(nd->line, nd->col, "main() is the entry point and cannot be called");
     int nargs = count_list(nd->a);
@@ -946,8 +1016,13 @@ static Type check_expr(Node *nd) {
         case ND_BOOL: nd->type = TY_BOOL; return TY_BOOL;
         case ND_VAR: {
             int sym = lookup_local(nd->name);
-            if (sym < 0)
+            if (sym < 0) {
+                const char *hint = local_hint(nd->name);
+                if (hint)
+                    die_at(nd->line, nd->col, "unknown name '%s', did you mean '%s'?",
+                           nd->name, hint);
                 die_at(nd->line, nd->col, "unknown name '%s'", nd->name);
+            }
             nd->sym = sym;
             nd->type = curinfo->locals[sym].type;
             return nd->type;
@@ -1056,9 +1131,15 @@ static void check_stmt(Node *nd) {
                 nd->name = "a list item";
             } else {
                 int sym = lookup_local(nd->name);
-                if (sym < 0)
+                if (sym < 0) {
+                    const char *hint = local_hint(nd->name);
+                    if (hint)
+                        die_at(nd->line, nd->col,
+                               "cannot assign to undeclared '%s' (use let first), did you mean '%s'?",
+                               nd->name, hint);
                     die_at(nd->line, nd->col,
                            "cannot assign to undeclared '%s' (use let first)", nd->name);
+                }
                 nd->sym = sym;
                 target = curinfo->locals[sym].type;
                 /* a parameter that gets reassigned needs its own reference */
