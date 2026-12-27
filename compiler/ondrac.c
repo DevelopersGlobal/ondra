@@ -219,7 +219,8 @@ static void lex(const char *src) {
                         case 'r': c = '\r'; break;
                         case '"': c = '"'; break;
                         case '\\': c = '\\'; break;
-                        default: c = src[j]; break;
+                        case '\n': die_at(line, start_col, "unterminated string");
+                        default: die_at(line, start_col + j - i - 1, "unknown escape '\\%c'", src[j]);
                     }
                 }
                 if (len + 1 >= cap) { cap *= 2; out = xrealloc(out, cap); }

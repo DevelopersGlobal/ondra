@@ -30,6 +30,21 @@ expect_check_error() {
   echo "ok: $1 rejected"
 }
 
+# Lexical errors and supported escape bytes can be checked without invoking clang.
+expect_check_error "unknown string escape" 'fn main() {
+  print("\u00e9")
+}' '2:10: unknown escape.*\\u'
+expect_check_error "unknown escape after a known one" 'fn main() { print("a\n\q") }' \
+  '1:23: unknown escape.*\\q'
+
+expect_check_error "escaped physical newline" 'fn main() { print("a\
+b") }' '1:19: unterminated string'
+
+printf '%s\n' 'fn main() { print("a\nb\tc\rd\"e\\f") }' > "$TMP/escapes.ondra"
+./ondrac emit-llvm "$TMP/escapes.ondra" > "$TMP/escapes.ll"
+grep -Fq 'c"a\0Ab\09c\0Dd\22e\5Cf\00"' "$TMP/escapes.ll" || fail "supported string escapes changed"
+echo "ok: supported string escapes"
+
 expect_output hello.ondra "Hello from Ondra
 One language, three profiles: script, app, system"
 expect_output fib.ondra "fib(20) = 6765"
