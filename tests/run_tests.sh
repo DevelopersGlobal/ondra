@@ -233,5 +233,35 @@ grep -q "ok   doubles" "$TMP/out" && grep -q "FAIL is wrong" "$TMP/out" \
   && grep -q "ok   still runs" "$TMP/out" && grep -q "t.ondra:3: error: assertion failed" "$TMP/out" \
   && grep -q "2 passed, 1 failed" "$TMP/out" || fail "test blocks: $(cat "$TMP/out")"
 echo "ok: test blocks"
+printf '%s\n' 'test "string ordering" {
+  assert "a" < "b"
+  assert !("b" < "a")
+  assert "a" <= "a"
+  assert "a" <= "b"
+  assert !("b" <= "a")
+  assert "b" > "a"
+  assert !("a" > "b")
+  assert "a" >= "a"
+  assert "b" >= "a"
+  assert !("a" >= "b")
+  assert !("abc" < "abc")
+  assert !("abc" > "abc")
+  assert "ab" < "abc"
+  assert "ab" <= "abc"
+  assert "abc" > "ab"
+  assert "abc" >= "ab"
+  assert "" < "a"
+  assert "" <= ""
+  assert !("" < "")
+  assert !("" > "")
+  assert "" >= ""
+  assert "a" > ""
+  assert "a" >= ""
+}
+fn main() {}' > "$TMP/str_cmp.ondra"
+./ondrac test "$TMP/str_cmp.ondra" > "$TMP/out" 2>&1 || fail "string ordering: $(cat "$TMP/out")"
+echo "ok: string ordering"
 
+expect_check_error "str < int" 'fn main() { print("a" < 1) }' "needs two int or two str operands"
+expect_check_error "int >= str" 'fn main() { print(1 >= "a") }' "needs two int or two str operands"
 echo "all tests passed"

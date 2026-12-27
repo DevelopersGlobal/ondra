@@ -998,8 +998,8 @@ static Type check_expr(Node *nd) {
             }
             if (strcmp(op, "<") == 0 || strcmp(op, "<=") == 0 ||
                 strcmp(op, ">") == 0 || strcmp(op, ">=") == 0) {
-                if (lt != TY_INT || rt != TY_INT)
-                    die_at(nd->line, nd->col, "operator %s needs int operands", op);
+                if ((lt != rt) || (lt != TY_INT && lt != TY_STR))
+                    die_at(nd->line, nd->col, "operator %s needs two int or two str operands", op);
                 nd->type = TY_BOOL;
                 return TY_BOOL;
             }
@@ -1560,10 +1560,23 @@ static char *emit_op(const char *op, Type type, Type lt, char *left,
         return reg;
     }
     if (lt == TY_STR) {
+        const char *pred = NULL;
+        if (strcmp(op, "==") == 0) {
+            pred = "eq";
+        } else if (strcmp(op, "!=") == 0) {
+            pred = "ne";
+        } else if (strcmp(op, "<") == 0) {
+            pred = "slt";
+        } else if (strcmp(op, "<=") == 0) {
+            pred = "sle";
+        } else if (strcmp(op, ">") == 0) {
+            pred = "sgt";
+        } else {
+            pred = "sge";
+        }
         char *cmp = new_reg();
         fprintf(out, "  %s = call i32 @strcmp(ptr %s, ptr %s)\n", cmp, left, right);
-        fprintf(out, "  %s = icmp %s i32 %s, 0\n", reg,
-                strcmp(op, "==") == 0 ? "eq" : "ne", cmp);
+        fprintf(out, "  %s = icmp %s i32 %s, 0\n", reg, pred, cmp);
         return reg;
     }
     const char *pred = NULL;
