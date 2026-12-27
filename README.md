@@ -16,6 +16,15 @@ Starts easy like a script, gets strict when you ask, compiles to a fast native p
   <a href="DESIGN.md">Design and roadmap</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/DevelopersGlobal/ondra/actions/workflows/test.yml"><img src="https://github.com/DevelopersGlobal/ondra/actions/workflows/test.yml/badge.svg?branch=main" alt="Test status"></a>
+</p>
+
+<p align="center">
+  <a href="https://developersglobal.got-a.page/ondra/play/"><img src="docs/play/hollow.gif" alt="Hollow, a game written in Ondra: a glowing ball flies through spinning orange rings" width="560"></a><br>
+  <sub>This game is one Ondra file. <a href="https://developersglobal.got-a.page/ondra/play/">Play it in your browser</a>, no install needed.</sub>
+</p>
+
 ```ondra
 fn total(prices: list[int]) -> int {
   let sum = 0
@@ -81,8 +90,6 @@ bad list positions end the program instead of giving a wrong answer.
 **No garbage collector.** Text and lists are freed as soon as nothing uses them.
 
 ## In the browser
-
-<a href="https://developersglobal.got-a.page/ondra/play/"><img src="docs/play/hollow.png" alt="Hollow: a pale ball flying through a tunnel of orange rings" width="480"></a>
 
 [Hollow](games/hollow/hollow.ondra) is a 3D game in one Ondra file: the
 drawing, the music, the rules and its tests. It builds to 45 KB of WebAssembly.
@@ -152,6 +159,13 @@ bench/        the speed comparison above
 brand/        logo and the Ondra Ring typeface, drawn by brand/build.py
 docs/         the website
 ```
+
+## Help build it
+
+New here? Pick a [good first issue](https://github.com/DevelopersGlobal/ondra/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
+Each one shows what happens today and lists what counts as done. For the bigger
+ones, labelled [main](https://github.com/DevelopersGlobal/ondra/issues?q=is%3Aissue%20is%3Aopen%20label%3Amain),
+please agree on the design in the issue before writing code.
 
 Run `make test` before sending a change.
 

@@ -26,9 +26,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install clang and lld
+        shell: bash
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
-            [ -x "$(brew --prefix)/opt/lld/bin/wasm-ld" ] || brew install lld
+            # The image's own LLVM may include the linker; installing it can take very long.
+            ld=$(ls "$(brew --prefix)"/opt/{lld,llvm}*/bin/wasm-ld 2>/dev/null | tail -1 || true)
+            if [ -z "$ld" ]; then brew install lld; ld="$(brew --prefix)/opt/lld/bin/wasm-ld"; fi
+            "$ld" --version
+            echo "ONDRA_WASM_LD=$ld" >> "$GITHUB_ENV"
           else
             sudo apt-get update -q && sudo apt-get install -yq clang lld make
           fi
