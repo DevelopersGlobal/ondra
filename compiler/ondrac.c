@@ -2339,6 +2339,7 @@ static const char *find_wasm_ld(void) {
     static const char *places[] = {
         "wasm-ld", "/opt/homebrew/opt/lld/bin/wasm-ld", "/opt/homebrew/opt/lld@21/bin/wasm-ld",
         "/opt/homebrew/opt/lld@20/bin/wasm-ld", "/usr/local/opt/lld/bin/wasm-ld",
+        "/usr/local/opt/llvm@18/bin/wasm-ld", "/opt/homebrew/opt/llvm@18/bin/wasm-ld",
         "/usr/lib/llvm/bin/wasm-ld", NULL
     };
     for (int i = 0; places[i]; i++)
@@ -2347,9 +2348,27 @@ static const char *find_wasm_ld(void) {
         "On Linux: install the lld package. Or set ONDRA_WASM_LD to its path");
 }
 
+static bool can_target_wasm(const char *cc) {
+    return system(xasprintf("%s --print-targets 2>/dev/null | grep -q wasm32", shell_quote(cc))) == 0;
+}
+
+/* The clang in older Xcode versions cannot build for the web; look for another. */
+static const char *find_wasm_cc(const char *cc) {
+    if (can_target_wasm(cc)) return cc;
+    static const char *places[] = {
+        "/opt/homebrew/opt/llvm/bin/clang", "/usr/local/opt/llvm/bin/clang",
+        "/opt/homebrew/opt/llvm@18/bin/clang", "/usr/local/opt/llvm@18/bin/clang", NULL
+    };
+    for (int i = 0; places[i]; i++)
+        if (can_target_wasm(places[i])) return places[i];
+    die("'%s' cannot build for the web. On a Mac, update Xcode's command line tools "
+        "or run: brew install llvm. Or set ONDRA_CC to another clang", cc);
+}
+
 /* LLVM IR -> .wasm. Only @export functions (and main) are kept. */
 static int link_wasm(const char *cc, const char *ir, const char *output) {
     const char *ld = find_wasm_ld();
+    cc = find_wasm_cc(cc);
     char *object = xasprintf("%s.o", ir);
     int rc = system(xasprintf("%s --target=wasm32-unknown-unknown -Os -mbulk-memory -Wno-override-module "
                               "-x ir -c %s -o %s", shell_quote(cc), shell_quote(ir),

@@ -99,7 +99,8 @@ ondrac build games/hollow/hollow.ondra --target wasm -o hollow.wasm
 ```
 
 Mark functions with `@export` to call them from a page, and load the file with
-[web/ondra.js](web/ondra.js). On a Mac this needs `brew install lld`.
+[web/ondra.js](web/ondra.js). On a Mac this needs `brew install lld`
+(and `brew install llvm` if your Xcode tools are too old; Ondra tells you).
 
 ## Speed
 
