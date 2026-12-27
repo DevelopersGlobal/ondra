@@ -81,4 +81,13 @@ fn main() {
   print(e[2][1]) print(len(e[0]))
   let i = 0
   while i < 3 { let t = "t" + i  i += 1  if i == 2 { continue }  print(t) }
+  let words = ["", "Z", "a", "ab", "abc", "b", "é"]
+  let wrong = 0
+  for a in range(len(words)) {
+    for b in range(len(words)) {
+      if (words[a] < words[b]) != (a < b) { wrong += 1 }
+      if (words[a] >= words[b]) != (a >= b) { wrong += 1 }
+    }
+  }
+  print("words out of order: " + wrong)
 }

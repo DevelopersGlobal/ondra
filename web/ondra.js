@@ -64,7 +64,11 @@ export async function loadOndra(source, print = console.log) {
     },
     free: release,
     memcpy(to, from, n) { u8().copyWithin(to, from, from + Number(n)); return to; },
-    strcmp(a, b) { return text(a) === text(b) ? 0 : 1; },
+    strcmp(a, b) {
+      const m = u8();
+      while (m[a] && m[a] === m[b]) { a++; b++; }
+      return m[a] - m[b];
+    },
     snprintf(to, _max, fmt, args) {
       const bytes = new TextEncoder().encode(format(fmt, args));
       u8().set(bytes, to);
