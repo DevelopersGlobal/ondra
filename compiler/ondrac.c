@@ -2490,9 +2490,19 @@ int main(int argc, char **argv) {
     const char *cc = getenv("ONDRA_CC");
     if (!cc || !cc[0]) cc = "clang";
     char *check_cc = xasprintf("command -v %s >/dev/null 2>&1", shell_quote(cc));
-    if (system(check_cc) != 0)
+    if (system(check_cc) != 0) {
+#if defined(__APPLE__)
         die("'%s' not found. Ondra uses clang to build programs. "
             "On a Mac, run: xcode-select --install", cc);
+#elif defined(__linux__)
+        die("'%s' not found. Ondra uses clang to build programs. "
+            "On Linux, install clang with your package manager, "
+            "for example: sudo apt install clang", cc);
+#else
+        die("'%s' not found. Ondra uses clang to build programs. "
+            "Install clang and make sure it is on your PATH", cc);
+#endif
+    }
 
     char *ir_path = NULL;
     bool keep_ir = false;
