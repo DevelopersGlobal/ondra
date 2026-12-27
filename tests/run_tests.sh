@@ -30,6 +30,38 @@ expect_check_error() {
   echo "ok: $1 rejected"
 }
 
+
+expect_check_error "function typo" '
+fn total(n: int) -> int { return n }
+fn main() { print(totl(3)) }
+' "unknown function 'totl', did you mean 'total'?"
+
+expect_check_error "builtin typo" '
+fn main() { prit(1) }
+' "unknown function 'prit', did you mean 'print'?"
+
+expect_check_error "parameter typo" '
+fn total(value: int) -> int { return valu }
+fn main() { print(total(3)) }
+' "unknown name 'valu', did you mean 'value'?"
+
+expect_check_error "assignment typo" '
+fn main() { let score = 1; scor = 2 }
+' "cannot assign to undeclared 'scor' (use let first), did you mean 'score'?"
+
+expect_check_error "out of scope name" '
+fn main() { if true { let total = 1 } print(totl) }
+' "unknown name 'totl'$"
+
+expect_check_error "distant function name" '
+fn total(n: int) -> int { return n }
+fn main() { print(zzzzzz(3)) }
+' "unknown function 'zzzzzz'$"
+
+expect_check_error "ambiguous name" '
+fn main() { let cat = 1; let bat = 2; print(dat) }
+' "unknown name 'dat'$"
+
 # Lexical errors and supported escape bytes can be checked without invoking clang.
 expect_check_error "unknown string escape" 'fn main() {
   print("\u00e9")
