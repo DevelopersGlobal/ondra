@@ -42,6 +42,17 @@ echo "ok: check summary"
   || fail "emit-llvm output"
 echo "ok: emit-llvm"
 
+if ONDRA_CC=nope ./ondrac build examples/fib.ondra -o "$TMP/fib" >"$TMP/out" 2>&1; then
+  fail "a missing clang should stop the build"
+fi
+grep -q "'nope' not found" "$TMP/out" || fail "missing clang: $(cat "$TMP/out")"
+case "$(uname -s)" in
+  Darwin) grep -q "xcode-select --install" "$TMP/out" || fail "missing clang on a Mac: $(cat "$TMP/out")" ;;
+  Linux) grep -q "sudo apt install clang" "$TMP/out" || fail "missing clang on Linux: $(cat "$TMP/out")" ;;
+  *) grep -q "on your PATH" "$TMP/out" || fail "missing clang: $(cat "$TMP/out")" ;;
+esac
+echo "ok: missing clang"
+
 expect_check_error "missing capability" '
 @profile(app)
 fn main() -> none { print("hi") }
