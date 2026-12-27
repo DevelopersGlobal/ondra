@@ -892,6 +892,22 @@ static Type check_call(Node *nd) {
         nd->type = TY_NONE;
         return TY_NONE;
     }
+    if ((strcmp(nd->name, "min") == 0 || strcmp(nd->name, "max") == 0) && !find_fn(nd->name)) {
+        need_args(nd, 2);
+        for (Node *arg = nd->a; arg; arg = arg->next) {
+            Type t = check_expr(arg);
+            if (t != TY_INT)
+                die_at(arg->line, arg->col, "%s() needs int, got %s", nd->name, type_name(t));
+        }
+        return nd->type = TY_INT;
+    }
+    if (strcmp(nd->name, "abs") == 0 && !find_fn(nd->name)) {
+        need_args(nd, 1);
+        Type t = check_expr(nd->a);
+        if (t != TY_INT)
+            die_at(nd->line, nd->col, "abs() needs int, got %s", type_name(t));
+        return nd->type = TY_INT;
+    }
     FnInfo *callee = find_fn(nd->name);
     if (!callee)
         die_at(nd->line, nd->col, "unknown function '%s'", nd->name);
@@ -1457,6 +1473,27 @@ static char *emit_call(Node *nd) {
         }
         if (owned) emit_release(arg->type, value);
         return xstrdup("0");
+    }
+    if ((strcmp(nd->name, "min") == 0 || strcmp(nd->name, "max") == 0) && !find_fn(nd->name)) {
+        char *a = emit_expr(nd->a);
+        char *b = emit_expr(nd->a->next);
+        char *cmp = new_reg();
+        fprintf(out, "  %s = icmp %s i64 %s, %s\n", cmp,
+                strcmp(nd->name, "min") == 0 ? "slt" : "sgt", a, b);
+        char *reg = new_reg();
+        fprintf(out, "  %s = select i1 %s, i64 %s, i64 %s\n", reg, cmp, a, b);
+        return reg;
+    }
+    if (strcmp(nd->name, "abs") == 0 && !find_fn(nd->name)) {
+        char *x = emit_expr(nd->a);
+        /* The negation stops the program on the smallest int, whose absolute value does not fit. */
+        char *neg = new_reg();
+        fprintf(out, "  %s = call i64 @ondra.sub(i64 0, i64 %s, i32 %d)\n", neg, x, nd->line);
+        char *cmp = new_reg();
+        fprintf(out, "  %s = icmp slt i64 %s, 0\n", cmp, x);
+        char *reg = new_reg();
+        fprintf(out, "  %s = select i1 %s, i64 %s, i64 %s\n", reg, cmp, neg, x);
+        return reg;
     }
     if (strcmp(nd->name, "len") == 0) {
         bool owned;

@@ -179,6 +179,9 @@ expect_check_error "empty list without a type" 'fn main() { let xs = [] }' "need
 expect_check_error "push wrong type" 'fn main() { let xs = [1] push(xs, "a") }' "cannot push str onto list"
 expect_check_error "unknown type" 'fn f(x: strng) -> none { return } fn main() { }' "unknown type 'strng'"
 expect_check_error "redefining a built-in" 'fn len(x: int) -> int { return x } fn main() { }' "built in"
+expect_check_error "min needs ints" 'fn main() { print(min("a", 1)) }' "min() needs int, got str"
+expect_check_error "max takes two" 'fn main() { print(max(1)) }' "max() takes exactly 2 arguments"
+expect_check_error "abs needs an int" 'fn main() { print(abs(true)) }' "abs() needs int, got bool"
 expect_check_error "no_alloc push through a helper" '
 fn add(xs: list[int]) -> none { push(xs, 1) }
 @no_alloc
@@ -231,6 +234,45 @@ else
   echo "skipped: browser build (needs node and wasm-ld)"
   head -5 "$TMP/web.log" 2>/dev/null || true
 fi
+
+printf '%s\n' 'fn main() {
+  let least = -9223372036854775807 - 1
+  print(min(abs(-7), max(2, -3)))
+  print(abs(least))
+}' > "$TMP/abs.ondra"
+if ./ondrac run "$TMP/abs.ondra" > "$TMP/out" 2>&1; then fail "abs of the smallest int must stop"; fi
+[ "$(head -1 "$TMP/out")" = "2" ] || fail "min, max and abs: $(cat "$TMP/out")"
+grep -q "abs.ondra:4: error: integer overflow" "$TMP/out" || fail "abs overflow: $(cat "$TMP/out")"
+echo "ok: min, max and abs"
+
+printf '%s\n' 'fn min(a: int, b: int) -> int { return a }
+fn main() { print(min(5, 1)) }' > "$TMP/own_min.ondra"
+[ "$(./ondrac run "$TMP/own_min.ondra" 2>&1)" = "5" ] || fail "a function of your own named min takes its place"
+echo "ok: a function of your own named min takes its place"
+
+printf '%s\n' 'fn main() {
+  let big = 9223372036854775807
+  print(min(3, 3))
+  print(max(3, 3))
+  print(min(-4, 2))
+  print(min(2, -4))
+  print(max(-4, 2))
+  print(max(2, -4))
+  print(abs(0))
+  print(abs(7))
+  print(abs(-7))
+  print(abs(big))
+}' > "$TMP/values.ondra"
+[ "$(./ondrac run "$TMP/values.ondra" 2>&1 | tr '\n' ' ')" = "3 3 -4 -4 2 2 0 7 7 9223372036854775807 " ] \
+  || fail "min, max and abs on equal, negative and largest values: $(./ondrac run "$TMP/values.ondra" 2>&1)"
+echo "ok: min, max and abs on equal, negative and largest values"
+
+printf '%s\n' 'fn max(a: int, b: int) -> int { return a - b }
+fn abs(n: int) -> int { return 42 }
+fn min(a: int, b: int) -> int { return a }
+fn main() { print(min(5, 1)) print(max(5, 1)) print(abs(-3)) }' > "$TMP/shadow.ondra"
+[ "$(./ondrac run "$TMP/shadow.ondra" 2>&1 | tr '\n' ' ')" = "5 4 42 " ] || fail "a function of your own named max or abs takes its place"
+echo "ok: a function of your own named max or abs takes its place"
 
 [ "$(./ondrac run examples/hello.ondra | head -1)" = "Hello from Ondra" ] || fail "ondrac run"
 echo "ok: ondrac run"

@@ -123,6 +123,26 @@ fn main() {
 
 Use `-> none` for a function that returns nothing.
 
+`min`, `max` and `abs` work on `int`s. They are built in, but a function of
+your own with one of these names takes their place:
+
+```ondra
+fn main() {
+  print(min(3, 7))
+  print(max(3, 7))
+  print(abs(-5))
+}
+```
+
+```output
+3
+7
+5
+```
+
+`abs` of the smallest `int` does not fit in an `int`, so the program stops
+with `integer overflow`, as other overflows do.
+
 ## 6. Lists
 
 ```ondra
