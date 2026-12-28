@@ -267,6 +267,17 @@ if command -v node >/dev/null 2>&1 && ./ondrac build "$TMP/mul.ondra" --target w
   ./ondrac build tests/memory.ondra --target wasm -o "$TMP/memory.wasm" >/dev/null
   node tests/web.mjs "$TMP/memory.wasm" "$TMP/mul.wasm" >/dev/null || fail "browser build"
   echo "ok: browser build matches the native one"
+  cat > "$TMP/web_print.ondra" <<'EOF'
+@export fn show() -> none {
+  print(["é", "say \"hi\"", "a\\b", "x\ty", ""])
+  print([[true, false], []])
+  print("plain \"é\"")
+}
+EOF
+  ./ondrac build "$TMP/web_print.ondra" --target wasm -o "$TMP/web_print.wasm" >/dev/null
+  printf '%s\n' '["é", "say \"hi\"", "a\\b", "x\ty", ""]' '[[true, false], []]' 'plain "é"' > "$TMP/web_print.expected"
+  node tests/web_print.mjs "$TMP/web_print.wasm" "$TMP/web_print.expected" || fail "browser build prints lists"
+  echo "ok: browser build prints quoted lists and escapes like the native one"
 else
   echo "skipped: browser build (needs node and wasm-ld)"
   head -5 "$TMP/web.log" 2>/dev/null || true
