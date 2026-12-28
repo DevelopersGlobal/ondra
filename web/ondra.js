@@ -8,6 +8,7 @@
 // ints cross as numbers; str and list values cross as handles.
 export async function loadOndra(source, print = console.log) {
   let memory, top = 0, line = "";
+  const utf8 = new TextDecoder(); // putchar sends UTF-8 one byte at a time
   const free = new Map(); // block size -> addresses that can be reused
   const u8 = () => new Uint8Array(memory.buffer);
   const view = () => new DataView(memory.buffer);
@@ -47,12 +48,14 @@ export async function loadOndra(source, print = console.log) {
       return kind === "s" ? text(view().getUint32(args - 4, true)) : view().getInt32(args - 4, true);
     });
   }
-  function write(more) {
+  function show(more) {
     const lines = (line + more).split("\n");
     line = lines.pop();
     lines.forEach(l => print(l));
     return 0;
   }
+  // printf and puts end a character that putchar left half written.
+  const write = more => show(utf8.decode() + more);
   const env = {
     realloc(at, size) {
       size = Number(size);
@@ -78,7 +81,7 @@ export async function loadOndra(source, print = console.log) {
     printf(fmt, args) { return write(format(fmt, args)); },
     // LLVM may shorten a simple printf to one of these.
     puts(at) { return write(text(at) + "\n"); },
-    putchar(c) { return write(String.fromCharCode(c)); },
+    putchar(c) { return show(utf8.decode(Uint8Array.of(c), { stream: true })); },
     dprintf(_fd, fmt, args) { throw new Error(format(fmt, args).trim()); },
     fflush: () => 0,
     exit(code) { throw new Error("exit " + code); },

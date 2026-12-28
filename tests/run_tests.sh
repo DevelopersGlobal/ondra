@@ -271,6 +271,11 @@ else
   echo "skipped: browser build (needs node and wasm-ld)"
   head -5 "$TMP/web.log" 2>/dev/null || true
 fi
+if command -v node >/dev/null 2>&1; then
+  node tests/web_utf8.mjs || fail "putchar in the browser build"
+else
+  echo "skipped: putchar UTF-8 check (needs node)"
+fi
 
 printf '%s\n' 'fn main() {
   let least = -9223372036854775807 - 1
