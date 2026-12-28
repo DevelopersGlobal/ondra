@@ -19,6 +19,7 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE  /* mkdtemp on macOS */
 
 #include <ctype.h>
@@ -29,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 #define ONDRA_VERSION "0.5.0"
 
@@ -143,7 +145,8 @@ static const char *profile_name(Profile p) {
 
 /* ------------------------------------------------------------------ lexer */
 
-typedef enum { TK_EOF, TK_IDENT, TK_INT, TK_STR, TK_SYM } TokenKind;
+typedef enum { TK_EOF, TK_IDENT, TK_INT, TK_STR, TK_SYM, TK_COMMENT } TokenKind;
+static bool keep_comments = false;
 
 typedef struct {
     TokenKind kind;
@@ -175,7 +178,11 @@ static void lex(const char *src) {
         if (ch == ' ' || ch == '\t' || ch == '\r') { i++; col++; continue; }
         if (ch == '\n') { i++; line++; col = 1; continue; }
         if (ch == '/' && i + 1 < n && src[i + 1] == '/') {
+            int start = i, start_col = col;
             while (i < n && src[i] != '\n') { i++; col++; }
+            if (keep_comments)
+                push_token(TK_COMMENT, xstrndup(src + start, (size_t)(i - start)),
+                           0, line, start_col);
             continue;
         }
         int start_col = col;
@@ -2336,7 +2343,7 @@ static void emit_program(Node *program, FILE *dest) {
 
 /* ------------------------------------------------------------------ CLI */
 
-static char *read_file(const char *path) {
+static char *read_file_sized(const char *path, size_t *length) {
     FILE *fh = fopen(path, "rb");
     if (!fh) die("cannot read %s", path);
     fseek(fh, 0, SEEK_END);
@@ -2347,7 +2354,177 @@ static char *read_file(const char *path) {
         die("cannot read %s", path);
     buf[size] = '\0';
     fclose(fh);
+    if (length) *length = (size_t)size;
     return buf;
+}
+
+static char *read_file(const char *path) {
+    return read_file_sized(path, NULL);
+}
+
+/* Formatting changes only whitespace between lexer tokens. Keep source spelling
+   for strings, numbers and comments, and preserve line boundaries so comments
+   cannot consume code. Compact blocks and one blank line are part of the style. */
+typedef struct {
+    char *text;
+    size_t len, cap;
+} FormatBuffer;
+
+static void format_append(FormatBuffer *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        b->cap = (b->len + n + 1) * 2;
+        b->text = xrealloc(b->text, b->cap);
+    }
+    memcpy(b->text + b->len, s, n);
+    b->len += n;
+    b->text[b->len] = '\0';
+}
+
+static bool format_is(Token *t, const char *s) {
+    return t && t->kind == TK_SYM && strcmp(t->text, s) == 0;
+}
+
+static bool format_operator(Token *t) {
+    return t && t->kind == TK_SYM &&
+           (strchr("+-*/%=<>!", t->text[0]) ||
+            strcmp(t->text, "&&") == 0 || strcmp(t->text, "||") == 0 ||
+            strcmp(t->text, "|>") == 0);
+}
+
+static char *format_source(const char *source) {
+    FormatBuffer b = {0};
+    Token *previous = NULL;
+    Token *previous_code = NULL;
+    bool previous_unary = false;
+    int depth = 0, source_line = 1;
+    const char *line_start = source;
+    for (int i = 0; i < ntokens && tokens[i].kind != TK_EOF; i++) {
+        Token *t = &tokens[i];
+        while (source_line < t->line) {
+            const char *newline = strchr(line_start, '\n');
+            if (!newline) die("internal: missing source line");
+            line_start = newline + 1;
+            source_line++;
+        }
+        bool new_line = !previous || previous->line != t->line;
+        if (new_line) {
+            if (previous) {
+                format_append(&b, "\n", 1);
+                if (t->line > previous->line + 1) format_append(&b, "\n", 1);
+            }
+            int indent = depth - (format_is(t, "}") ? 1 : 0);
+            for (int j = 0; j < indent; j++) format_append(&b, "  ", 2);
+        }
+        /* Comments affect layout, but do not change expression context. */
+        bool unary = (format_is(t, "-") || format_is(t, "!")) &&
+            (!previous_code || format_operator(previous_code) ||
+             format_is(previous_code, "(") || format_is(previous_code, "[") ||
+             format_is(previous_code, ",") || format_is(previous_code, "{") ||
+             (previous_code->kind == TK_IDENT &&
+              (strcmp(previous_code->text, "return") == 0 ||
+               strcmp(previous_code->text, "if") == 0 ||
+               strcmp(previous_code->text, "while") == 0 ||
+               strcmp(previous_code->text, "assert") == 0 ||
+               strcmp(previous_code->text, "and") == 0 ||
+               strcmp(previous_code->text, "or") == 0 ||
+               strcmp(previous_code->text, "not") == 0)));
+        bool space = previous && !new_line;
+        if (space) {
+            if (format_is(t, ")") || format_is(t, "]") ||
+                format_is(t, ",") || format_is(t, ";") ||
+                format_is(t, ":") || format_is(t, ".") ||
+                format_is(previous, "(") || format_is(previous, "[") ||
+                format_is(previous, "@") || format_is(previous, ".") ||
+                previous_unary)
+                space = false;
+            if (format_is(t, "(") || format_is(t, "[")) {
+                space = format_is(previous, ",") || format_operator(previous) ||
+                    (previous->kind == TK_IDENT &&
+                     (strcmp(previous->text, "return") == 0 ||
+                      strcmp(previous->text, "if") == 0 ||
+                      strcmp(previous->text, "while") == 0 ||
+                      strcmp(previous->text, "assert") == 0 ||
+                      strcmp(previous->text, "in") == 0 ||
+                      strcmp(previous->text, "and") == 0 ||
+                      strcmp(previous->text, "or") == 0 ||
+                      strcmp(previous->text, "not") == 0));
+                if (previous_unary) space = false;
+            }
+            if (t->kind == TK_COMMENT) space = true;
+        }
+        if (space) format_append(&b, " ", 1);
+        const char *raw = line_start + t->col - 1;
+        size_t length = strlen(t->text);
+        if (t->kind == TK_STR) {
+            const char *end = raw + 1;
+            while (*end && *end != '"') {
+                if (*end == '\\' && end[1]) end++;
+                end++;
+            }
+            length = (size_t)(end - raw) + 1;
+        }
+        format_append(&b, raw, length);
+        if (format_is(t, "{")) depth++;
+        if (format_is(t, "}")) depth--;
+        previous = t;
+        if (t->kind != TK_COMMENT) previous_code = t;
+        previous_unary = unary;
+    }
+    if (previous) format_append(&b, "\n", 1);
+    if (!b.text) return xstrdup("");
+    return b.text;
+}
+
+static int format_file(const char *path, bool check_only) {
+    /* Read and atomically replace the same resolved file, not a symlink to it. */
+    char *resolved = realpath(path, NULL);
+    if (!resolved) die("cannot read %s", path);
+    size_t source_length;
+    char *source = read_file_sized(resolved, &source_length);
+    if (memchr(source, '\0', source_length))
+        die("embedded NUL byte in %s", path);
+    /* Validate syntax before opening the file for writing. The ordinary parser
+       sees its usual comment-free stream; the second lex retains comments. */
+    lex(source);
+    parse_program();
+    for (int i = 0; i < ntokens; i++) free(tokens[i].text);
+    ntokens = 0;
+    keep_comments = true;
+    lex(source);
+    char *formatted = format_source(source);
+    bool changed = strcmp(source, formatted) != 0;
+    if (check_only) {
+        if (changed) fprintf(stderr, "%s: needs formatting\n", path);
+        free(resolved);
+        return changed ? 1 : 0;
+    }
+    if (changed) {
+        struct stat original;
+        if (stat(resolved, &original) != 0) die("cannot read %s", path);
+        const char *slash = strrchr(resolved, '/');
+        char *temporary = xasprintf("%.*s/.ondrac-tmp-XXXXXX",
+                                    (int)(slash - resolved), resolved);
+        int fd = mkstemp(temporary);
+        if (fd < 0) die("cannot write %s", path);
+        FILE *dest = fdopen(fd, "wb");
+        if (!dest) {
+            close(fd);
+            unlink(temporary);
+            die("cannot write %s", path);
+        }
+        size_t length = strlen(formatted);
+        bool failed = fwrite(formatted, 1, length, dest) != length;
+        if (fchmod(fd, original.st_mode & 0777) != 0) failed = true;
+        if (fclose(dest) != 0) failed = true;
+        if (!failed && rename(temporary, resolved) != 0) failed = true;
+        if (failed) {
+            unlink(temporary);
+            die("cannot write %s", path);
+        }
+        free(temporary);
+    }
+    free(resolved);
+    return 0;
 }
 
 static char *shell_quote(const char *s) {
@@ -2376,6 +2553,7 @@ static void usage(void) {
         "  ondrac build <file.ondra> --target wasm [-o <output.wasm>]\n"
         "  ondrac run <file.ondra>\n"
         "  ondrac check <file.ondra>\n"
+        "  ondrac fmt [--check] <file.ondra>\n"
         "  ondrac test <file.ondra>\n"
         "  ondrac emit-llvm <file.ondra> [-o <file.ll>]\n"
         "  ondrac --version\n",
@@ -2464,6 +2642,16 @@ int main(int argc, char **argv) {
         return 1;
     }
     const char *command = argv[1];
+    if (strcmp(command, "fmt") == 0) {
+        if (argc == 3 && strcmp(argv[2], "--check") != 0)
+            return format_file(argv[2], false);
+        if (argc == 4 && strcmp(argv[2], "--check") == 0)
+            return format_file(argv[3], true);
+        if (argc == 4 && strcmp(argv[3], "--check") == 0)
+            return format_file(argv[2], true);
+        usage();
+        return 1;
+    }
     const char *input = argv[2];
     const char *output = NULL;
     const char *emit_llvm = NULL;

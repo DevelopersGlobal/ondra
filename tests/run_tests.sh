@@ -30,6 +30,231 @@ expect_check_error() {
   echo "ok: $1 rejected"
 }
 
+# Formatter input must be checked before C-string processing loses bytes.
+printf 'fn main(){}\000// trailing comment\n' > "$TMP/nul.ondra"
+cp "$TMP/nul.ondra" "$TMP/nul.original"
+for mode in write check; do
+  if [ "$mode" = check ]; then
+    set -- fmt --check
+  else
+    set -- fmt
+  fi
+  if ./ondrac "$@" "$TMP/nul.ondra" > "$TMP/out" 2>&1; then
+    fail "fmt $mode accepted an embedded NUL"
+  fi
+  grep -Fq 'embedded NUL byte' "$TMP/out" \
+    || fail "fmt $mode: expected embedded NUL diagnostic: $(cat "$TMP/out")"
+  cmp "$TMP/nul.original" "$TMP/nul.ondra" \
+    || fail "fmt $mode changed embedded NUL input"
+done
+echo "ok: formatter rejects embedded NUL without changing input bytes"
+
+# The formatter retains standalone/trailing comments and string spelling.
+cat > "$TMP/format.ondra" <<'EOF'
+// standalone
+fn  main( ) {
+let  xs:list[int]=[1,2]
+  print( "sum: // " + (xs[0]+xs[1]) ) // trailing
+}
+EOF
+cat > "$TMP/format.want" <<'EOF'
+// standalone
+fn main() {
+  let xs: list[int] = [1, 2]
+  print("sum: // " + (xs[0] + xs[1])) // trailing
+}
+EOF
+cp "$TMP/format.ondra" "$TMP/format.original"
+./ondrac run "$TMP/format.ondra" > "$TMP/format.before"
+printf 'sum: // 3\n' > "$TMP/format.output"
+cmp "$TMP/format.output" "$TMP/format.before" || fail "formatter fixture output"
+if ./ondrac fmt --check "$TMP/format.ondra" > "$TMP/out" 2>&1; then
+  fail "fmt --check accepted unformatted input"
+fi
+grep -Fq "$TMP/format.ondra" "$TMP/out" || fail "fmt --check did not report input"
+cmp "$TMP/format.original" "$TMP/format.ondra" || fail "fmt --check changed input"
+./ondrac fmt "$TMP/format.ondra"
+cmp "$TMP/format.want" "$TMP/format.ondra" || fail "formatter expected text"
+./ondrac fmt --check "$TMP/format.ondra"
+./ondrac fmt "$TMP/format.ondra"
+cmp "$TMP/format.want" "$TMP/format.ondra" || fail "formatter is not idempotent"
+./ondrac run "$TMP/format.ondra" > "$TMP/format.after"
+cmp "$TMP/format.before" "$TMP/format.after" || fail "formatter changed program output"
+
+# Generate real trailing whitespace without trailing whitespace in this script.
+printf '// standalone \t  \nfn  main( ) { // inline \t  \n}\n' > "$TMP/comments.ondra"
+printf '// standalone \t  \nfn main() { // inline \t  \n}\n' > "$TMP/comments.want"
+for pass in 1 2; do
+  ./ondrac fmt "$TMP/comments.ondra"
+  cmp "$TMP/comments.want" "$TMP/comments.ondra" \
+    || fail "comment bytes changed on pass $pass"
+done
+./ondrac fmt --check "$TMP/comments.ondra"
+
+# Standalone comments must not change unary operator classification.
+# Include tabs and trailing spaces to check the retained comment bytes exactly.
+for fixture in plain commented; do
+  if [ "$fixture" = commented ]; then
+    printf 'fn  main( ) {\nprint(\n// note \t  \n-1\n)\n}\n' > "$TMP/unary-$fixture.ondra"
+    printf 'fn main() {\n  print(\n  // note \t  \n  -1\n  )\n}\n' > "$TMP/unary-$fixture.want"
+  else
+    printf 'fn  main( ) {\nprint(\n-1\n)\n}\n' > "$TMP/unary-$fixture.ondra"
+    printf 'fn main() {\n  print(\n  -1\n  )\n}\n' > "$TMP/unary-$fixture.want"
+  fi
+  for pass in 1 2; do
+    ./ondrac fmt "$TMP/unary-$fixture.ondra"
+    cmp "$TMP/unary-$fixture.want" "$TMP/unary-$fixture.ondra" \
+      || fail "unary spacing or comment bytes changed in $fixture on pass $pass"
+    ./ondrac fmt --check "$TMP/unary-$fixture.ondra"
+  done
+done
+echo "ok: comments preserve unary spacing and bytes after two formatting passes"
+
+# A comma separates nested list literals just as it separates scalar values.
+printf 'fn main() {\n  let xs: list[list[int]] = [[1],[2]]\n}\n' > "$TMP/nested.ondra"
+printf 'fn main() {\n  let xs: list[list[int]] = [[1], [2]]\n}\n' > "$TMP/nested.want"
+if ./ondrac fmt --check "$TMP/nested.ondra" > "$TMP/out" 2>&1; then
+  fail "compact nested list passed fmt --check"
+fi
+for pass in 1 2; do
+  ./ondrac fmt "$TMP/nested.ondra"
+  cmp "$TMP/nested.want" "$TMP/nested.ondra" || fail "nested list spacing on pass $pass"
+done
+./ondrac fmt --check "$TMP/nested.ondra"
+echo "ok: nested list commas and idempotence"
+
+# Formatting follows a relative symlink and never replaces the link itself.
+printf 'fn  main( ) {}\n' > "$TMP/link-target.ondra"
+cp "$TMP/link-target.ondra" "$TMP/link.want"
+./ondrac fmt "$TMP/link.want"
+ln -s link-target.ondra "$TMP/link.ondra"
+if ./ondrac fmt --check "$TMP/link.ondra" > "$TMP/out" 2>&1; then
+  fail "unformatted symlink target passed fmt --check"
+fi
+for pass in 1 2; do
+  ./ondrac fmt "$TMP/link.ondra"
+  [ -L "$TMP/link.ondra" ] || fail "formatter replaced the symlink"
+  cmp "$TMP/link.want" "$TMP/link-target.ondra" || fail "symlink target formatting on pass $pass"
+  ./ondrac fmt --check "$TMP/link.ondra"
+  ./ondrac fmt --check "$TMP/link-target.ondra"
+done
+ln -s missing-target.ondra "$TMP/broken.ondra"
+if ./ondrac fmt "$TMP/broken.ondra" > "$TMP/out" 2>&1; then
+  fail "formatter accepted a broken symlink"
+fi
+[ -L "$TMP/broken.ondra" ] || fail "formatter replaced a broken symlink"
+echo "ok: symlink preservation, target formatting and broken links"
+
+# Compile a test-only wrapper that injects real short-write and close failures.
+# Production code has no fault-injection switches.
+cat > "$TMP/format_failure.c" <<'EOF'
+#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+static FILE *written_stream;
+static size_t failing_fwrite(const void *p, size_t size, size_t count, FILE *stream) {
+    written_stream = stream;
+    if (strcmp(getenv("FORMAT_FAILURE"), "write") == 0) {
+        size_t result = fwrite(p, size, count / 2, stream);
+        errno = ENOSPC;
+        return result;
+    }
+    return fwrite(p, size, count, stream);
+}
+static int failing_fclose(FILE *stream) {
+    int inject = stream == written_stream &&
+                 strcmp(getenv("FORMAT_FAILURE"), "close") == 0;
+    int result = fclose(stream);
+    if (inject) {
+        errno = EIO;
+        return EOF;
+    }
+    return result;
+}
+#define fwrite failing_fwrite
+#define fclose failing_fclose
+#include "compiler/ondrac.c"
+EOF
+${CC:-clang} -O0 -std=c11 -Wall -Wextra -I. "$TMP/format_failure.c" -o "$TMP/format_failure"
+for failure in write close; do
+  printf 'fn  main( ) {}\n' > "$TMP/write-failure.ondra"
+  cp "$TMP/write-failure.ondra" "$TMP/write-failure.original"
+  if FORMAT_FAILURE="$failure" "$TMP/format_failure" fmt "$TMP/write-failure.ondra" > "$TMP/out" 2>&1; then
+    fail "formatter accepted simulated $failure failure"
+  fi
+  grep -Fq 'cannot write' "$TMP/out" || fail "missing $failure failure diagnostic"
+  cmp "$TMP/write-failure.original" "$TMP/write-failure.ondra" \
+    || fail "formatter damaged source after $failure failure"
+  for leftover in "$TMP"/.ondrac-tmp-*; do
+    [ ! -e "$leftover" ] || fail "formatter left temporary file after $failure failure"
+  done
+done
+echo "ok: formatter preserves comment bytes and source on write failures"
+
+# Every example must already follow the style; checking never rewrites it.
+find examples -type f -name '*.ondra' -print > "$TMP/examples"
+while IFS= read -r src; do
+  ./ondrac fmt --check "$src" || fail "unformatted example: $src"
+done < "$TMP/examples"
+sed 's/fn main()/fn  main( )/' examples/hello.ondra > "$TMP/example.ondra"
+cp "$TMP/example.ondra" "$TMP/example.original"
+if ./ondrac fmt --check "$TMP/example.ondra" > "$TMP/out" 2>&1; then
+  fail "example spacing change was not detected"
+fi
+cmp "$TMP/example.original" "$TMP/example.ondra" || fail "example check changed input"
+# Keep formatter fixtures outside the later guide*.ondra execution glob.
+check_guide_format() (
+  guide=$1
+  directory=$2
+  mkdir -p "$directory"
+  awk -v dir="$directory" '
+    /^```ondra$/ { n++; f = dir "/snippet" n ".ondra"; next }
+    /^```/ { if (f) close(f); f = ""; next }
+    f { print > f }' "$guide"
+  found=false
+  for snippet in "$directory"/*.ondra; do
+    [ -f "$snippet" ] || continue
+    found=true
+    ./ondrac fmt --check "$snippet" || return 1
+  done
+  [ "$found" = true ]
+)
+cp GUIDE.md "$TMP/guide.original"
+check_guide_format GUIDE.md "$TMP/guide-format/clean" \
+  || fail "unformatted GUIDE.md example"
+cmp "$TMP/guide.original" GUIDE.md || fail "guide formatting gate changed GUIDE.md"
+
+# Add a leading space to a nonblank line in the first complete snippet.
+# This preserves syntax while requiring the same gate to reject the guide copy.
+awk '
+  /^```ondra$/ { in_code = 1; print; next }
+  /^```/ { in_code = 0 }
+  in_code && !changed && /[^[:space:]]/ { print " " $0; changed = 1; next }
+  { print }
+' GUIDE.md > "$TMP/guide-format/unformatted.md"
+cmp -s GUIDE.md "$TMP/guide-format/unformatted.md" \
+  && fail "guide spacing fixture was not changed"
+cp "$TMP/guide-format/unformatted.md" "$TMP/guide-format/unformatted.original"
+if check_guide_format "$TMP/guide-format/unformatted.md" "$TMP/guide-format/dirty" > "$TMP/out" 2>&1; then
+  fail "guide formatting gate accepted extra spacing"
+fi
+grep -Fq 'needs formatting' "$TMP/out" || fail "guide gate failed without a formatting diagnostic"
+cmp "$TMP/guide-format/unformatted.original" "$TMP/guide-format/unformatted.md" \
+  || fail "guide formatting gate changed unformatted guide"
+
+# A 255-byte component limit permits 249 letters followed by .ondra.
+long_name="$(awk 'BEGIN { for (i = 0; i < 249; i++) printf "a"; printf ".ondra" }')"
+printf 'fn  main( ) {}\n' > "$TMP/$long_name"
+printf 'fn main() { }\n' > "$TMP/long-name.want"
+./ondrac fmt "$TMP/$long_name" || fail "formatter rejected a long valid filename"
+cmp "$TMP/long-name.want" "$TMP/$long_name" || fail "long filename formatting"
+./ondrac fmt --check "$TMP/$long_name" || fail "long filename still needs formatting"
+echo "ok: formatter comments, meaning, check, idempotence, examples and GUIDE.md"
+
 # Lexical errors and supported escape bytes can be checked without invoking clang.
 expect_check_error "unknown string escape" 'fn main() {
   print("\u00e9")

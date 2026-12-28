@@ -124,7 +124,15 @@ languages; run them on your own machine with `python3 bench/run.py`.
 | `ondrac build file.ondra --target wasm` | Make a WebAssembly file for the browser |
 | `ondrac test file.ondra` | Run `test` blocks, each in its own process |
 | `ondrac check file.ondra` | Find mistakes and list what each function does |
+| `ondrac fmt file.ondra` | Format source code in place |
+| `ondrac fmt --check file.ondra` | Report unformatted source without changing it |
 | `ondrac emit-llvm file.ondra` | Show the LLVM code |
+
+Formatting uses two spaces per block level, spaces around binary operators and
+after commas and type colons, and tight call parentheses and list brackets.
+Existing line breaks and compact blocks are kept; consecutive blank lines become
+one. Comments and literal spellings are retained. `fmt --check` prints the file
+name and exits nonzero when formatting is needed.
 
 ## What works, and what does not
 
