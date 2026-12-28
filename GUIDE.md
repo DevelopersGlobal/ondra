@@ -169,6 +169,20 @@ count: 3
 Positions start at 0. An empty list needs its type written out. If you give
 a list to a function, or to another variable, both see the same list.
 
+`print` shows a whole list, with text in quotes:
+
+```ondra
+fn main() {
+  print(["apple", "mango"])
+  print([[1, 2], []])
+}
+```
+
+```output
+["apple", "mango"]
+[[1, 2], []]
+```
+
 ## 7. Test your code
 
 Put tests next to your functions:

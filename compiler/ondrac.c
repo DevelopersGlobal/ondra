@@ -104,6 +104,12 @@ static Type elem_type(Type t) { return list_elems[t - TY_LIST]; }
 /* Strings and lists live on the heap and are reference counted. */
 static bool is_managed(Type t) { return t == TY_STR || is_list(t); }
 
+/* A list prints as [1, 2], so the items of a list must print too. */
+static bool is_printable(Type t) {
+    if (is_list(t)) return is_printable(elem_type(t));
+    return t == TY_INT || t == TY_STR || t == TY_BOOL;
+}
+
 static Type list_of(Type elem) {
     for (int i = 0; i < nlist_types; i++)
         if (list_elems[i] == elem) return TY_LIST + i;
@@ -883,7 +889,7 @@ static Type check_call(Node *nd) {
         if (count_list(nd->a) != 1)
             die_at(nd->line, nd->col, "print() takes exactly 1 argument");
         Type arg = check_expr(nd->a);
-        if (arg != TY_INT && arg != TY_STR && arg != TY_BOOL)
+        if (!is_printable(arg))
             die_at(nd->line, nd->col, "print() cannot print %s yet", type_name(arg));
         if (fn->profile != PR_SCRIPT && !fn->cap_io)
             die_at(nd->line, nd->col,
@@ -1452,11 +1458,70 @@ static void emit_push(Type elem, const char *list, const char *value) {
     fprintf(out, "  store %s %s, ptr %s, !tbaa !4\n", llvm_type(elem), value, slot);
 }
 
+static void emit_printf(const char *fmt, const char *type, const char *value) {
+    fprintf(out, "  %s = call i32 (ptr, ...) @printf(ptr @.%s", new_reg(), fmt);
+    if (value) fprintf(out, ", %s %s", type, value);
+    fprintf(out, ")\n");
+}
+
+static void emit_print_value(Type t, const char *value, bool quoted);
+
+/* Prints a list as [a, b, c], one item at a time. The loop counter is a phi, so its
+   predecessor is the block plpre, which exists only for that. */
+static void emit_print_list(Type t, const char *list) {
+    int id = label_counter++;
+    char *n = new_reg(), *i = new_reg(), *more = new_reg(), *first = new_reg();
+    char *slot = new_reg(), *item = new_reg(), *next = new_reg();
+    Type elem = elem_type(t);
+    emit_printf("raw_str", "ptr", "@.open_list");
+    fprintf(out, "  %s = call i64 @ondra.len_list(ptr %s)\n", n, list);
+    fprintf(out, "  br label %%plpre%d\nplpre%d:\n  br label %%plhead%d\nplhead%d:\n",
+            id, id, id, id);
+    fprintf(out, "  %s = phi i64 [ 0, %%plpre%d ], [ %s, %%plstep%d ]\n", i, id, next, id);
+    fprintf(out, "  %s = icmp slt i64 %s, %s\n", more, i, n);
+    fprintf(out, "  br i1 %s, label %%plbody%d, label %%plend%d\nplbody%d:\n", more, id, id, id);
+    fprintf(out, "  %s = icmp eq i64 %s, 0\n", first, i);
+    fprintf(out, "  br i1 %s, label %%plelem%d, label %%plsep%d\nplsep%d:\n", first, id, id, id);
+    emit_printf("raw_str", "ptr", "@.list_sep");
+    fprintf(out, "  br label %%plelem%d\nplelem%d:\n", id, id);
+    fprintf(out, "  %s = call ptr @ondra.slot(ptr %s, i64 %s, i32 0)\n", slot, list, i);
+    fprintf(out, "  %s = load %s, ptr %s\n", item, llvm_type(elem), slot);
+    emit_print_value(elem, item, true);
+    fprintf(out, "  br label %%plstep%d\nplstep%d:\n", id, id);
+    fprintf(out, "  %s = add nsw i64 %s, 1\n  br label %%plhead%d\nplend%d:\n", next, i, id, id);
+    emit_printf("raw_str", "ptr", "@.close_list");
+}
+
+/* Prints one value. A str inside a list is quoted, as in ["a", "b"]; on its own it is not. */
+static void emit_print_value(Type t, const char *value, bool quoted) {
+    if (t == TY_INT) {
+        emit_printf("fmt_num", "i64", value);
+    } else if (t == TY_STR && quoted) {
+        emit_printf("raw_str", "ptr", "@.quote");
+        fprintf(out, "  call void @ondra.print_quoted(ptr %s)\n", value);
+        emit_printf("raw_str", "ptr", "@.quote");
+    } else if (t == TY_STR) {
+        emit_printf("raw_str", "ptr", value);
+    } else if (t == TY_BOOL) {
+        char *sel = new_reg();
+        fprintf(out, "  %s = select i1 %s, ptr @.true_str, ptr @.false_str\n", sel, value);
+        emit_printf("raw_str", "ptr", sel);
+    } else {
+        emit_print_list(t, value);
+    }
+}
+
 static char *emit_call(Node *nd) {
     if (strcmp(nd->name, "print") == 0) {
         Node *arg = nd->a;
         bool owned;
         char *value = emit_operand(arg, false, &owned);
+        if (is_list(arg->type)) {
+            emit_print_value(arg->type, value, false);
+            emit_printf("raw_str", "ptr", "@.newline");
+            if (owned) emit_release(arg->type, value);
+            return xstrdup("0");
+        }
         char *reg = new_reg();
         if (arg->type == TY_INT) {
             fprintf(out, "  %s = call i32 (ptr, ...) @printf(ptr @.fmt_int, i64 %s)\n",
@@ -2290,6 +2355,52 @@ static void emit_test_main(void) {
     fprintf(out, "done:\n  ret i32 0\n}\n");
 }
 
+/* Prints the bytes of a str in a list, with the escapes that a literal reads back:
+   \" \\ \n \t \r. Other bytes go out as they are, since the language has no escape for them. */
+static void emit_print_quoted_runtime(void) {
+    fputs(
+        "define internal void @ondra.print_quoted(ptr %s) {\n"
+        "entry:\n"
+        "  %n = call i64 @ondra.str_bytes(ptr %s)\n"
+        "  br label %head\n"
+        "head:\n"
+        "  %i = phi i64 [ 0, %entry ], [ %next, %step ]\n"
+        "  %more = icmp slt i64 %i, %n\n"
+        "  br i1 %more, label %body, label %done\n"
+        "body:\n"
+        "  %p = getelementptr i8, ptr %s, i64 %i\n"
+        "  %c = load i8, ptr %p\n"
+        "  %q = icmp eq i8 %c, 34\n"
+        "  %b = icmp eq i8 %c, 92\n"
+        "  %nl = icmp eq i8 %c, 10\n"
+        "  %t = icmp eq i8 %c, 9\n"
+        "  %r = icmp eq i8 %c, 13\n"
+        "  %e1 = or i1 %q, %b\n"
+        "  %e2 = or i1 %nl, %t\n"
+        "  %e3 = or i1 %e1, %e2\n"
+        "  %need = or i1 %e3, %r\n"
+        "  br i1 %need, label %esc, label %plain\n"
+        "esc:\n"
+        "  %lt = select i1 %t, i32 116, i32 114\n"
+        "  %ln = select i1 %nl, i32 110, i32 %lt\n"
+        "  %lb = select i1 %b, i32 92, i32 %ln\n"
+        "  %lq = select i1 %q, i32 34, i32 %lb\n"
+        "  %x1 = call i32 @putchar(i32 92)\n"
+        "  %x2 = call i32 @putchar(i32 %lq)\n"
+        "  br label %step\n"
+        "plain:\n"
+        "  %c32 = zext i8 %c to i32\n"
+        "  %x3 = call i32 @putchar(i32 %c32)\n"
+        "  br label %step\n"
+        "step:\n"
+        "  %next = add nsw i64 %i, 1\n"
+        "  br label %head\n"
+        "done:\n"
+        "  ret void\n"
+        "}\n\n",
+        out);
+}
+
 static void emit_program(Node *program, FILE *dest) {
     out = dest;
     collect_strings(program);
@@ -2308,10 +2419,17 @@ static void emit_program(Node *program, FILE *dest) {
     ;
     fprintf(out, "declare i32 @printf(ptr, ...)\n");
     fprintf(out, "declare i32 @snprintf(ptr, i64, ptr, ...)\n");
-    fprintf(out, "declare i32 @strcmp(ptr, ptr)\n\n");
+    fprintf(out, "declare i32 @strcmp(ptr, ptr)\n");
+    fprintf(out, "declare i32 @putchar(i32)\n\n");
     fprintf(out, "@.fmt_int = private unnamed_addr constant [6 x i8] c\"%%lld\\0A\\00\"\n");
     fprintf(out, "@.fmt_str = private unnamed_addr constant [4 x i8] c\"%%s\\0A\\00\"\n");
     emit_message("fmt_num", "%lld");
+    emit_message("raw_str", "%s");
+    emit_message("open_list", "[");
+    emit_message("close_list", "]");
+    emit_message("list_sep", ", ");
+    emit_message("quote", "\"");
+    emit_message("newline", "\n");
     emit_str_object("true_str", "true");
     emit_str_object("false_str", "false");
     for (int i = 0; i < nstrings; i++)
@@ -2326,6 +2444,7 @@ static void emit_program(Node *program, FILE *dest) {
     fprintf(out, "\n");
     emit_checked_math();
     emit_heap_runtime();
+    emit_print_quoted_runtime();
     for (int i = 0; i < nfninfos; i++) {
         bool is_main = strcmp(fninfos[i].fn->name, "main") == 0;
         if (test_mode ? !is_main : !fninfos[i].fn->is_test)

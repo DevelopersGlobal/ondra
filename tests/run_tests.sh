@@ -212,6 +212,43 @@ if command -v leaks >/dev/null 2>&1; then
   echo "ok: no leaks"
 fi
 
+# print() of lists: flat, empty, quoted strings, bool, nested and temporary lists.
+cat > "$TMP/print_lists.ondra" <<'EOF'
+fn main() -> none {
+  let xs = [1, 2, 3]
+  print(xs)
+  let empty: list[int] = []
+  print(empty)
+  print(["ana", "bo"])
+  print([true, false])
+  let nested: list[list[int]] = [[1], []]
+  print(nested)
+  print(str(42))
+  print("plain \"quotes\"")
+  print(["say \"hi\"", "back\\slash", "line\nbreak", "tab\there", "cr\rx", ""])
+  print([["a"], []])
+  let words = ["a", "b"]
+  print(words)
+  push(words, "c")
+  print(words)
+  for i in range(2) { print(["x", "y"]) }
+  print(["é"])
+}
+EOF
+./ondrac build "$TMP/print_lists.ondra" -o "$TMP/print_lists" >/dev/null
+"$TMP/print_lists" > "$TMP/out" || fail "print_lists.ondra did not run"
+printf '%s\n' '[1, 2, 3]' '[]' '["ana", "bo"]' '[true, false]' '[[1], []]' '42' \
+  'plain "quotes"' \
+  '["say \"hi\"", "back\\slash", "line\nbreak", "tab\there", "cr\rx", ""]' \
+  '[["a"], []]' '["a", "b"]' '["a", "b", "c"]' '["x", "y"]' '["x", "y"]' '["é"]' > "$TMP/expected"
+diff "$TMP/expected" "$TMP/out" >&2 || fail "print_lists.ondra: wrong output"
+echo "ok: print lists"
+./ondrac emit-llvm "$TMP/print_lists.ondra" | sed -E 's/^(define .*[^{])\{$/\1 sanitize_address {/' > "$TMP/print_asan.ll"
+if ${CC:-clang} -Wno-override-module -O1 -fsanitize=address "$TMP/print_asan.ll" -o "$TMP/print_asan" 2>/dev/null; then
+  "$TMP/print_asan" > "$TMP/out" 2>&1 || fail "print lists memory error: $(head -20 "$TMP/out")"
+  echo "ok: print lists, no invalid memory use (address sanitizer)"
+fi
+
 for name in alloc append concat grow join list_new more_room release_str retain_list slot str_new trap add div main_ exit printf; do
   printf 'fn %s(n: int) -> int { return n + 1 }\n' "$name"
 done > "$TMP/names.ondra"
@@ -230,9 +267,25 @@ if command -v node >/dev/null 2>&1 && ./ondrac build "$TMP/mul.ondra" --target w
   ./ondrac build tests/memory.ondra --target wasm -o "$TMP/memory.wasm" >/dev/null
   node tests/web.mjs "$TMP/memory.wasm" "$TMP/mul.wasm" >/dev/null || fail "browser build"
   echo "ok: browser build matches the native one"
+  cat > "$TMP/web_print.ondra" <<'EOF'
+@export fn show() -> none {
+  print(["é", "say \"hi\"", "a\\b", "x\ty", ""])
+  print([[true, false], []])
+  print("plain \"é\"")
+}
+EOF
+  ./ondrac build "$TMP/web_print.ondra" --target wasm -o "$TMP/web_print.wasm" >/dev/null
+  printf '%s\n' '["é", "say \"hi\"", "a\\b", "x\ty", ""]' '[[true, false], []]' 'plain "é"' > "$TMP/web_print.expected"
+  node tests/web_print.mjs "$TMP/web_print.wasm" "$TMP/web_print.expected" || fail "browser build prints lists"
+  echo "ok: browser build prints quoted lists and escapes like the native one"
 else
   echo "skipped: browser build (needs node and wasm-ld)"
   head -5 "$TMP/web.log" 2>/dev/null || true
+fi
+if command -v node >/dev/null 2>&1; then
+  node tests/web_utf8.mjs || fail "putchar in the browser build"
+else
+  echo "skipped: putchar UTF-8 check (needs node)"
 fi
 
 printf '%s\n' 'fn main() {
