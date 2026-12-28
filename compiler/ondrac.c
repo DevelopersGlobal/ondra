@@ -1496,10 +1496,12 @@ static void emit_print_list(Type t, const char *list) {
 static void emit_print_value(Type t, const char *value, bool quoted) {
     if (t == TY_INT) {
         emit_printf("fmt_num", "i64", value);
+    } else if (t == TY_STR && quoted) {
+        emit_printf("raw_str", "ptr", "@.quote");
+        fprintf(out, "  call void @ondra.print_quoted(ptr %s)\n", value);
+        emit_printf("raw_str", "ptr", "@.quote");
     } else if (t == TY_STR) {
-        if (quoted) emit_printf("raw_str", "ptr", "@.quote");
         emit_printf("raw_str", "ptr", value);
-        if (quoted) emit_printf("raw_str", "ptr", "@.quote");
     } else if (t == TY_BOOL) {
         char *sel = new_reg();
         fprintf(out, "  %s = select i1 %s, ptr @.true_str, ptr @.false_str\n", sel, value);
@@ -2353,6 +2355,52 @@ static void emit_test_main(void) {
     fprintf(out, "done:\n  ret i32 0\n}\n");
 }
 
+/* Prints the bytes of a str in a list, with the escapes that a literal reads back:
+   \" \\ \n \t \r. Other bytes go out as they are, since the language has no escape for them. */
+static void emit_print_quoted_runtime(void) {
+    fputs(
+        "define internal void @ondra.print_quoted(ptr %s) {\n"
+        "entry:\n"
+        "  %n = call i64 @ondra.str_bytes(ptr %s)\n"
+        "  br label %head\n"
+        "head:\n"
+        "  %i = phi i64 [ 0, %entry ], [ %next, %step ]\n"
+        "  %more = icmp slt i64 %i, %n\n"
+        "  br i1 %more, label %body, label %done\n"
+        "body:\n"
+        "  %p = getelementptr i8, ptr %s, i64 %i\n"
+        "  %c = load i8, ptr %p\n"
+        "  %q = icmp eq i8 %c, 34\n"
+        "  %b = icmp eq i8 %c, 92\n"
+        "  %nl = icmp eq i8 %c, 10\n"
+        "  %t = icmp eq i8 %c, 9\n"
+        "  %r = icmp eq i8 %c, 13\n"
+        "  %e1 = or i1 %q, %b\n"
+        "  %e2 = or i1 %nl, %t\n"
+        "  %e3 = or i1 %e1, %e2\n"
+        "  %need = or i1 %e3, %r\n"
+        "  br i1 %need, label %esc, label %plain\n"
+        "esc:\n"
+        "  %lt = select i1 %t, i32 116, i32 114\n"
+        "  %ln = select i1 %nl, i32 110, i32 %lt\n"
+        "  %lb = select i1 %b, i32 92, i32 %ln\n"
+        "  %lq = select i1 %q, i32 34, i32 %lb\n"
+        "  %x1 = call i32 @putchar(i32 92)\n"
+        "  %x2 = call i32 @putchar(i32 %lq)\n"
+        "  br label %step\n"
+        "plain:\n"
+        "  %c32 = zext i8 %c to i32\n"
+        "  %x3 = call i32 @putchar(i32 %c32)\n"
+        "  br label %step\n"
+        "step:\n"
+        "  %next = add nsw i64 %i, 1\n"
+        "  br label %head\n"
+        "done:\n"
+        "  ret void\n"
+        "}\n\n",
+        out);
+}
+
 static void emit_program(Node *program, FILE *dest) {
     out = dest;
     collect_strings(program);
@@ -2371,7 +2419,8 @@ static void emit_program(Node *program, FILE *dest) {
     ;
     fprintf(out, "declare i32 @printf(ptr, ...)\n");
     fprintf(out, "declare i32 @snprintf(ptr, i64, ptr, ...)\n");
-    fprintf(out, "declare i32 @strcmp(ptr, ptr)\n\n");
+    fprintf(out, "declare i32 @strcmp(ptr, ptr)\n");
+    fprintf(out, "declare i32 @putchar(i32)\n\n");
     fprintf(out, "@.fmt_int = private unnamed_addr constant [6 x i8] c\"%%lld\\0A\\00\"\n");
     fprintf(out, "@.fmt_str = private unnamed_addr constant [4 x i8] c\"%%s\\0A\\00\"\n");
     emit_message("fmt_num", "%lld");
@@ -2395,6 +2444,7 @@ static void emit_program(Node *program, FILE *dest) {
     fprintf(out, "\n");
     emit_checked_math();
     emit_heap_runtime();
+    emit_print_quoted_runtime();
     for (int i = 0; i < nfninfos; i++) {
         bool is_main = strcmp(fninfos[i].fn->name, "main") == 0;
         if (test_mode ? !is_main : !fninfos[i].fn->is_test)

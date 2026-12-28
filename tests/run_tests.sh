@@ -224,11 +224,23 @@ fn main() -> none {
   let nested: list[list[int]] = [[1], []]
   print(nested)
   print(str(42))
+  print("plain \"quotes\"")
+  print(["say \"hi\"", "back\\slash", "line\nbreak", "tab\there", "cr\rx", ""])
+  print([["a"], []])
+  let words = ["a", "b"]
+  print(words)
+  push(words, "c")
+  print(words)
+  for i in range(2) { print(["x", "y"]) }
+  print(["é"])
 }
 EOF
 ./ondrac build "$TMP/print_lists.ondra" -o "$TMP/print_lists" >/dev/null
 "$TMP/print_lists" > "$TMP/out" || fail "print_lists.ondra did not run"
-printf '%s\n' '[1, 2, 3]' '[]' '["ana", "bo"]' '[true, false]' '[[1], []]' '42' > "$TMP/expected"
+printf '%s\n' '[1, 2, 3]' '[]' '["ana", "bo"]' '[true, false]' '[[1], []]' '42' \
+  'plain "quotes"' \
+  '["say \"hi\"", "back\\slash", "line\nbreak", "tab\there", "cr\rx", ""]' \
+  '[["a"], []]' '["a", "b"]' '["a", "b", "c"]' '["x", "y"]' '["x", "y"]' '["é"]' > "$TMP/expected"
 diff "$TMP/expected" "$TMP/out" >&2 || fail "print_lists.ondra: wrong output"
 echo "ok: print lists"
 ./ondrac emit-llvm "$TMP/print_lists.ondra" | sed -E 's/^(define .*[^{])\{$/\1 sanitize_address {/' > "$TMP/print_asan.ll"
