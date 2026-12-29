@@ -79,6 +79,11 @@ true
 There are three basic types: `int` (whole numbers), `str` (text) and `bool`
 (`true` or `false`). Text after `//` is a comment.
 
+Integer division `/` truncates toward zero, and `%` is the remainder:
+`a == (a / b) * b + a % b` for nonzero `b`, when the quotient fits.
+A nonzero remainder has the sign of the dividend. For example, `-7 / 2`
+is `-3`, `-7 % 2` is `-1`, and `7 % -2` is `1`.
+
 ## 4. Decisions and loops
 
 ```ondra

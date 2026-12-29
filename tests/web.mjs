@@ -1,11 +1,16 @@
-// node tests/web.mjs memory.wasm mul.wasm: the browser build must act like the native one.
+// node tests/web.mjs memory.wasm mul.wasm division.wasm: the browser build must act like the native one.
 import { readFileSync } from "node:fs";
 import { loadOndra } from "../web/ondra.js";
-const [, , memory, mul] = process.argv;
+const [, , memory, mul, division] = process.argv;
 const lines = [];
 (await loadOndra(readFileSync(memory), l => lines.push(l))).call("main");
 const want = readFileSync(new URL("memory.expected", import.meta.url), "utf8").trimEnd();
 if (lines.join("\n") !== want) throw new Error("memory.ondra prints something else:\n" + lines.join("\n"));
+
+lines.length = 0;
+(await loadOndra(readFileSync(division), l => lines.push(l))).call("main");
+const divisionWant = readFileSync(new URL("division.expected", import.meta.url), "utf8").trimEnd();
+if (lines.join("\n") !== divisionWant) throw new Error("division.ondra prints something else:\n" + lines.join("\n"));
 
 const { instance } = await WebAssembly.instantiate(readFileSync(mul), {
   env: { dprintf() { throw new Error("overflow"); }, fflush: () => 0, exit() {} },
