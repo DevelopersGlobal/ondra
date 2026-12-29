@@ -95,6 +95,24 @@ class TestOndra(unittest.TestCase):
         """)
         self.assertEqual(out, ["10"])
 
+    def test_signed_integer_division_and_remainder(self):
+        fixtures = os.path.join(os.path.dirname(__file__), "..", "..", "tests")
+        with open(os.path.join(fixtures, "division.ondra"), encoding="utf-8") as fh:
+            source = fh.read()
+        with open(os.path.join(fixtures, "division.expected"), encoding="utf-8") as fh:
+            expected = fh.read().splitlines()
+        self.assertEqual(run(source), expected)
+
+    def test_division_returns_int(self):
+        self.assertEqual(run("""
+            fn divide(a: int, b: int) -> int { return a / b }
+            fn main() { print(divide(-7, 2)) }
+        """), ["-3"])
+
+    def test_float_division_unchanged(self):
+        self.assertEqual(run("fn main() { print(7.0 / 2) print(-7.0 % 2) }"),
+                         ["3.5", "1.0"])
+
     def test_examples_check_clean(self):
         examples = os.path.join(os.path.dirname(__file__), "..", "examples")
         for name in sorted(os.listdir(examples)):

@@ -136,6 +136,10 @@ fn main() {
   print(d(1, 0))
 }' "3
 run.ondra:2: error: division by zero"
+./ondrac build tests/division.ondra -o "$TMP/division" >/dev/null
+"$TMP/division" > "$TMP/out" || fail "division.ondra did not run"
+diff tests/division.expected "$TMP/out" >&2 || fail "division.ondra: wrong output"
+echo "ok: signed integer division and remainder"
 expect_run "overflow stops" '
 fn main() {
   let x = 9223372036854775807
@@ -228,7 +232,8 @@ echo "ok: tests in examples and games"
 echo '@export fn mul(a: int, b: int) -> int { return a * b }' > "$TMP/mul.ondra"
 if command -v node >/dev/null 2>&1 && ./ondrac build "$TMP/mul.ondra" --target wasm -o "$TMP/mul.wasm" >"$TMP/web.log" 2>&1; then
   ./ondrac build tests/memory.ondra --target wasm -o "$TMP/memory.wasm" >/dev/null
-  node tests/web.mjs "$TMP/memory.wasm" "$TMP/mul.wasm" >/dev/null || fail "browser build"
+  ./ondrac build tests/division.ondra --target wasm -o "$TMP/division.wasm" >/dev/null
+  node tests/web.mjs "$TMP/memory.wasm" "$TMP/mul.wasm" "$TMP/division.wasm" >/dev/null || fail "browser build"
   echo "ok: browser build matches the native one"
 else
   echo "skipped: browser build (needs node and wasm-ld)"
