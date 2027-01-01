@@ -809,7 +809,7 @@ static int count_list(Node *head) {
 }
 
 static bool is_builtin(const char *name) {
-    static const char *names[] = {"print", "len", "push", "str", "range", NULL};
+    static const char *names[] = {"print", "len", "push", "pop", "remove", "str", "range", NULL};
     for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return true;
     return false;
 }
@@ -876,6 +876,21 @@ static Type check_call(Node *nd) {
                    type_name(item), type_name(list));
         note_alloc(nd, "push()");
         return nd->type = TY_NONE;
+    }
+    if (strcmp(nd->name, "pop") == 0 || strcmp(nd->name, "remove") == 0) {
+        bool pop = strcmp(nd->name, "pop") == 0;
+        need_args(nd, pop ? 1 : 2);
+        Type list = check_expr(nd->a);
+        if (!is_list(list))
+            die_at(nd->line, nd->col, "%s() needs a list first, got %s",
+                   nd->name, type_name(list));
+        if (!pop) {
+            Type index = check_expr(nd->a->next);
+            if (index != TY_INT)
+                die_at(nd->a->next->line, nd->a->next->col,
+                       "remove() needs an int index, got %s", type_name(index));
+        }
+        return nd->type = elem_type(list);
     }
     if (strcmp(nd->name, "range") == 0)
         die_at(nd->line, nd->col, "range() only works in a for loop in the native subset");
@@ -1393,20 +1408,21 @@ static void emit_release_locals(void) {
         }
 }
 
-/* Only user functions can change lists while an expression is running. */
-static bool calls_user_fn(Node *nd) {
+/* User calls and list removal can change lists during another expression. */
+static bool may_change_list(Node *nd) {
     if (!nd) return false;
-    if (nd->kind == ND_CALL && find_fn(nd->name)) return true;
-    if (calls_user_fn(nd->a) || calls_user_fn(nd->b) || calls_user_fn(nd->c)) return true;
+    if (nd->kind == ND_CALL && (find_fn(nd->name) ||
+        strcmp(nd->name, "pop") == 0 || strcmp(nd->name, "remove") == 0)) return true;
+    if (may_change_list(nd->a) || may_change_list(nd->b) || may_change_list(nd->c)) return true;
     if (nd->kind == ND_CALL || nd->kind == ND_LIST)
         for (Node *arg = nd->a; arg; arg = arg->next)
-            if (calls_user_fn(arg)) return true;
+            if (may_change_list(arg)) return true;
     return false;
 }
 
 static bool can_borrow(Node *nd) {
     return nd->kind == ND_VAR || nd->kind == ND_STR ||
-           (nd->kind == ND_INDEX && can_borrow(nd->a) && !calls_user_fn(nd->b));
+           (nd->kind == ND_INDEX && can_borrow(nd->a) && !may_change_list(nd->b));
 }
 
 static char *emit_expr(Node *nd);
@@ -1509,10 +1525,33 @@ static char *emit_call(Node *nd) {
     if (strcmp(nd->name, "push") == 0) {
         Node *item = nd->a->next;
         bool owned;
-        char *list = emit_operand(nd->a, calls_user_fn(item), &owned);
+        char *list = emit_operand(nd->a, may_change_list(item), &owned);
         emit_push(item->type, list, emit_expr(item));
         if (owned) emit_release(nd->a->type, list);
         return xstrdup("0");
+    }
+    if (strcmp(nd->name, "pop") == 0 || strcmp(nd->name, "remove") == 0) {
+        bool pop = strcmp(nd->name, "pop") == 0;
+        bool owned;
+        char *list = emit_operand(nd->a, !pop && may_change_list(nd->a->next), &owned);
+        char *index;
+        if (pop) {
+            char *len = new_reg();
+            index = new_reg();
+            fprintf(out, "  %s = call i64 @ondra.len_list(ptr %s)\n", len, list);
+            fprintf(out, "  %s = sub i64 %s, 1\n", index, len);
+        } else {
+            index = emit_expr(nd->a->next);
+        }
+        char *slot = emit_slot(list, index, nd->line);
+        char *value = new_reg();
+        fprintf(out, "  %s = load %s, ptr %s, !tbaa !4\n",
+                value, llvm_type(nd->type), slot);
+        /* The removed slot's reference is now owned by the caller. */
+        fprintf(out, "  call void @ondra.erase(ptr %s, i64 %s, ptr %s)\n",
+                list, index, slot);
+        if (owned) emit_release(nd->a->type, list);
+        return value;
     }
     FnInfo *callee = find_fn(nd->name);
     int nargs = count_list(nd->a);
@@ -1632,7 +1671,7 @@ static char *emit_op(const char *op, Type type, Type lt, char *left,
 static char *emit_binary(Node *nd) {
     if (strcmp(nd->op, "&&") == 0 || strcmp(nd->op, "||") == 0) return emit_logic(nd);
     bool own_left, own_right;
-    char *left = emit_operand(nd->a, calls_user_fn(nd->b), &own_left);
+    char *left = emit_operand(nd->a, may_change_list(nd->b), &own_left);
     char *right = emit_operand(nd->b, false, &own_right);
     char *reg = emit_op(nd->op, nd->type, nd->a->type, left, nd->b->type, right, nd->line);
     if (own_left) emit_release(nd->a->type, left);
@@ -1654,7 +1693,7 @@ static char *emit_expr(Node *nd) {
         }
         case ND_INDEX: {
             bool owned;
-            char *list = emit_operand(nd->a, calls_user_fn(nd->b), &owned);
+            char *list = emit_operand(nd->a, may_change_list(nd->b), &owned);
             char *slot = emit_slot(list, emit_expr(nd->b), nd->line);
             char *reg = new_reg();
             fprintf(out, "  %s = load %s, ptr %s, !tbaa !4\n", reg, llvm_type(nd->type), slot);
@@ -1699,7 +1738,7 @@ static void emit_assign_item(Node *nd) {
     Node *item = nd->b;
     bool own_list;
     char *value = emit_expr(nd->a);
-    char *list = emit_operand(item->a, calls_user_fn(item->b), &own_list);
+    char *list = emit_operand(item->a, may_change_list(item->b), &own_list);
     char *slot = emit_slot(list, emit_expr(item->b), item->line), *old = new_reg();
     const char *type = llvm_type(item->type);
     fprintf(out, "  %s = load %s, ptr %s, !tbaa !4\n", old, type, slot);
@@ -2015,6 +2054,7 @@ static void emit_heap_runtime(void) {
         "declare ptr @realloc(ptr, i64)\n"
         "declare void @free(ptr)\n"
         "declare ptr @memcpy(ptr, ptr, i64)\n"
+        "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)\n"
         /* headers and list items never overlap; saying so keeps loops fast */
         "!0 = !{!\"ondra\"}\n"
         "!1 = !{!\"header\", !0}\n"
@@ -2199,6 +2239,24 @@ static void emit_heap_runtime(void) {
         "  %d = load ptr, ptr %dp, !tbaa !3\n"
         "  %s = getelementptr i64, ptr %d, i64 %i\n"
         "  ret ptr %s\n"
+        "}\n\n"
+        /* index and slot have already been checked by ondra.slot.
+           Move the remaining items without copying or dropping references. */
+        "define internal void @ondra.erase(ptr %l, i64 %i, ptr %slot) {\n"
+        "  %lp = getelementptr i8, ptr %l, i64 8\n"
+        "  %n = load i64, ptr %lp, !tbaa !3\n"
+        "  %m = sub i64 %n, 1\n"
+        "  %tail = sub i64 %m, %i\n"
+        "  %empty = icmp eq i64 %tail, 0\n"
+        "  br i1 %empty, label %done, label %move\n"
+        "move:\n"
+        "  %from = getelementptr i64, ptr %slot, i64 1\n"
+        "  %bytes = mul i64 %tail, 8\n"
+        "  call void @llvm.memmove.p0.p0.i64(ptr %slot, ptr %from, i64 %bytes, i1 false)\n"
+        "  br label %done\n"
+        "done:\n"
+        "  store i64 %m, ptr %lp, !tbaa !3\n"
+        "  ret void\n"
         "}\n\n"
         "define internal void @ondra.more_room(ptr %l) noinline {\n"
         "  %cp = getelementptr i8, ptr %l, i64 16\n"

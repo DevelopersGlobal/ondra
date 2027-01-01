@@ -169,6 +169,28 @@ count: 3
 Positions start at 0. An empty list needs its type written out. If you give
 a list to a function, or to another variable, both see the same list.
 
+`pop(xs)` removes and returns the last item. `remove(xs, i)` removes and
+returns the item at zero-based position `i`, shifting later items left.
+Both operations change the shared list without allocating new list storage.
+An empty list or an out-of-range position stops at the call's source line.
+
+```ondra
+fn main() {
+  let xs = ["a", "b", "c"]
+  print(remove(xs, 1))
+  print(pop(xs))
+  print(xs[0])
+  print(len(xs))
+}
+```
+
+```output
+b
+c
+a
+1
+```
+
 ## 7. Test your code
 
 Put tests next to your functions:

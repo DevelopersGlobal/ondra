@@ -944,6 +944,26 @@ def _builtin_assert(interp, args, node):
     return None
 
 
+def _builtin_pop(interp, args, node):
+    _need(args, 1, "pop", node)
+    if not isinstance(args[0], list):
+        raise OndraError("pop() needs a list first", node.line, node.col)
+    if not args[0]:
+        raise OndraError("list index out of range", node.line, node.col)
+    return args[0].pop()
+
+
+def _builtin_remove(interp, args, node):
+    _need(args, 2, "remove", node)
+    if not isinstance(args[0], list):
+        raise OndraError("remove() needs a list first", node.line, node.col)
+    if type(args[1]) is not int:
+        raise OndraError("remove() needs an int index", node.line, node.col)
+    if not 0 <= args[1] < len(args[0]):
+        raise OndraError("list index out of range", node.line, node.col)
+    return args[0].pop(args[1])
+
+
 BUILTINS = {
     "print": _builtin_print,
     "len": lambda i, a, n: (_need(a, 1, "len", n), len(a[0]))[1],
@@ -956,6 +976,8 @@ BUILTINS = {
     "max": lambda i, a, n: (_need(a, 1, "max", n), max(a[0]))[1],
     "range": lambda i, a, n: list(range(*a)),
     "push": lambda i, a, n: (_need(a, 2, "push", n), a[0].append(a[1]), None)[2],
+    "pop": _builtin_pop,
+    "remove": _builtin_remove,
     "keys": lambda i, a, n: (_need(a, 1, "keys", n), list(a[0].keys()))[1],
     "values": lambda i, a, n: (_need(a, 1, "values", n), list(a[0].values()))[1],
     "contains": lambda i, a, n: (_need(a, 2, "contains", n), a[1] in a[0])[1],

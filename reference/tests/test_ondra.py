@@ -95,6 +95,35 @@ class TestOndra(unittest.TestCase):
         """)
         self.assertEqual(out, ["10"])
 
+    def test_pop_and_remove(self):
+        out = run("""
+            fn main() {
+              let xs = [1, 2, 3]
+              let alias = xs
+              print(remove(xs, 1))
+              print(pop(alias))
+              print(xs[0])
+              print(len(xs))
+              let strings = ["a", "b"]
+              print(pop(strings))
+              let flags = [true, false]
+              print(remove(flags, 0))
+              let nested = [[10], [20]]
+              let removed = pop(nested)
+              print(removed[0])
+              print(nested[0][0])
+            }
+        """)
+        self.assertEqual(out, ["2", "3", "1", "1", "b", "true", "20", "10"])
+
+    def test_pop_and_remove_errors(self):
+        for expression in ("pop(xs)", "remove(xs, 0)", "remove([1], -1)",
+                           "remove([1], 1)", "remove([1], true)", "pop(1)",
+                           "remove(1, 0)", "pop([1], 0)", "remove([1])"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(OndraError):
+                    run(f"fn main() {{ let xs: list[int] = [] {expression} }}")
+
     def test_examples_check_clean(self):
         examples = os.path.join(os.path.dirname(__file__), "..", "examples")
         for name in sorted(os.listdir(examples)):
