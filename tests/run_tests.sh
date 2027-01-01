@@ -196,6 +196,18 @@ fn main() {
 }' "2
 run.ondra:5: error: list index out of range"
 
+expect_check_error "pop needs list" 'fn main() { pop(1) }' 'pop() needs a list'
+expect_check_error "pop arity" 'fn main() { pop([1], 0) }' 'pop() takes exactly 1 argument'
+expect_check_error "remove needs list" 'fn main() { remove("a", 0) }' 'remove() needs a list'
+expect_check_error "remove index type" 'fn main() { remove([1], true) }' 'remove() needs an int index'
+expect_check_error "remove arity" 'fn main() { remove([1]) }' 'remove() takes exactly 2 arguments'
+for expression in 'pop(xs)' 'remove(xs, 0)' 'remove([1], -1)' 'remove([1], 1)'; do
+  printf 'fn main() {\n  let xs: list[int] = []\n  %s\n}\n' "$expression" > "$TMP/remove.ondra"
+  if ./ondrac run "$TMP/remove.ondra" > "$TMP/out" 2>&1; then fail "invalid $expression must stop"; fi
+  grep -q 'remove.ondra:3: error: list index out of range' "$TMP/out" || fail "$expression: $(cat "$TMP/out")"
+done
+echo "ok: invalid pop and remove stop at the source line"
+
 # Lists and strings: a program that shares, replaces and drops values in every
 # way the language allows, checked for wrong answers and memory errors.
 ./ondrac build tests/memory.ondra -o "$TMP/memory" >/dev/null

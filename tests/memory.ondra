@@ -90,4 +90,26 @@ fn main() {
     }
   }
   print("words out of order: " + wrong)
+  let ns = [1, 2, 3, 4]
+  let same = ns
+  print(remove(ns, 0)) print(remove(ns, 1)) print(pop(ns))
+  print(same[0]) print(len(same))
+  pop(ns) push(ns, 9) print(ns[0])
+  let bs = [false, true, false] print(remove(bs, 1)) print(pop(bs))
+  print(bs[0])
+  let text = ["a" + 1, "b" + 2, "c" + 3]
+  print(text[0] + len(remove(text, 0)))
+  print(pop(text)) print(text[0]) pop(text)
+  let nested = [["a" + 1], ["b" + 2]]
+  let saved = remove(nested, 0)
+  print(saved[0]) print(nested[0][0])
+  pop(nested)
+  let outer = [["x" + 1]]
+  print(remove(outer[0], len(remove(outer, 0)) - 1))
+  print(len(outer))
+  print(pop(["temporary" + 1, "temporary" + 2]))
+  let many: list[str] = []
+  for i in range(100) { push(many, "value" + i) }
+  for i in range(100) { remove(many, 0) }
+  print(len(many))
 }
